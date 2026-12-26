@@ -7,14 +7,17 @@ import {
   appointmentToRow,
   createCalendarEvent,
   createClinicSpreadsheet,
+  deleteCalendarEvent,
   doctorToRow,
   ensureClinicSchema,
+  ensurePatientNotesTab,
   findPrimaryClinicSpreadsheet,
   getSpreadsheetMetadata,
   GoogleApiError,
   listDriveSpreadsheets,
   listGoogleCalendars,
   notificationToRow,
+  patientNoteToRow,
   patientToRow,
   readAllClinicData,
   readSheetValues,
@@ -34,6 +37,7 @@ import type {
   Doctor,
   Patient,
   PatientCategory,
+  PatientNote,
   PatientStatus,
   UserRecord,
   UserRole,
@@ -352,8 +356,10 @@ export function createApiApp(): express.Express {
       const patientId =
         requestedId || generateNextPatientId(data.patients.map((p) => p.patientId));
       const today = getLocalDateString(new Date(), data.settings.timeZone);
+      const fileNumber = String(req.body?.fileNumber || '').trim() || undefined;
       const patient: Patient = {
         patientId,
+        fileNumber,
         patientName,
         category,
         phone1: normalizePhoneText(req.body?.phone1),
@@ -396,6 +402,10 @@ export function createApiApp(): express.Express {
 
       const updated: Patient = {
         ...existing,
+        fileNumber:
+          req.body?.fileNumber !== undefined
+            ? String(req.body.fileNumber || '').trim() || undefined
+            : existing.fileNumber,
         patientName,
         category: req.body?.category ? validateCategory(req.body.category) : existing.category,
         phone1:
@@ -418,10 +428,189 @@ export function createApiApp(): express.Express {
         req.accessToken!,
         spreadsheetId,
         SHEET_TABS.PATIENTS,
-        'J',
+        'K',
         updatedList.map(patientToRow)
       );
       res.json({ patient: updated });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // Delete patient completely (optionally also deletes linked appointments, calendar events, notifications, and notes)
+  app.delete('/api/patients/:patientId', async (req: AuthedRequest, res) => {
+    try {
+      const spreadsheetId = getSpreadsheetId(req);
+      const data = await readAllClinicData(req.accessToken!, spreadsheetId);
+      const role = resolveUserRole(
+        data.users,
+        req.googleUser!.email,
+        data.settings.connectedAccount
+      );
+      assertRole(role, ['Administrator', 'Reception']);
+
+      const targetId = String(req.params.patientId || '').trim().toUpperCase();
+      const target = data.patients.find((p) => p.patientId.trim().toUpperCase() === targetId);
+      if (!target) throw new GoogleApiError(404, 'Patient not found.');
+
+      const deleteAppointments = String(req.query.deleteAppointments ?? 'true') !== 'false';
+
+      const remainingPatients = data.patients.filter(
+        (p) => p.patientId.trim().toUpperCase() !== targetId
+      );
+      await replaceTabRows(
+        req.accessToken!,
+        spreadsheetId,
+        SHEET_TABS.PATIENTS,
+        'K',
+        remainingPatients.map(patientToRow)
+      );
+
+      let deletedAppointmentsCount = 0;
+      let remainingAppointments = data.appointments;
+      let remainingNotifications = data.notifications;
+
+      if (deleteAppointments) {
+        const toDeleteAppts = data.appointments.filter(
+          (a) => a.patientId.trim().toUpperCase() === targetId
+        );
+        deletedAppointmentsCount = toDeleteAppts.length;
+        remainingAppointments = data.appointments.filter(
+          (a) => a.patientId.trim().toUpperCase() !== targetId
+        );
+        if (toDeleteAppts.length > 0) {
+          await replaceTabRows(
+            req.accessToken!,
+            spreadsheetId,
+            SHEET_TABS.APPOINTMENTS,
+            'Q',
+            remainingAppointments.map(appointmentToRow)
+          );
+          for (const appt of toDeleteAppts) {
+            if (appt.calendarEventId) {
+              await deleteCalendarEvent({
+                accessToken: req.accessToken!,
+                calendarId: data.settings.calendarId,
+                eventId: appt.calendarEventId,
+              }).catch(() => {});
+            }
+          }
+        }
+
+        const filteredNotifications = data.notifications.filter(
+          (n) => n.patientId.trim().toUpperCase() !== targetId
+        );
+        if (filteredNotifications.length !== data.notifications.length) {
+          remainingNotifications = filteredNotifications;
+          await replaceTabRows(
+            req.accessToken!,
+            spreadsheetId,
+            SHEET_TABS.NOTIFICATIONS,
+            'O',
+            remainingNotifications.map(notificationToRow)
+          );
+        }
+      }
+
+      const remainingNotes = data.patientNotes.filter(
+        (n) => n.patientId.trim().toUpperCase() !== targetId
+      );
+      if (remainingNotes.length !== data.patientNotes.length) {
+        await ensurePatientNotesTab(req.accessToken!, spreadsheetId);
+        await replaceTabRows(
+          req.accessToken!,
+          spreadsheetId,
+          SHEET_TABS.PATIENT_NOTES,
+          'F',
+          remainingNotes.map(patientNoteToRow)
+        );
+      }
+
+      await appendLog(
+        req.accessToken!,
+        spreadsheetId,
+        'INFO',
+        'patientDelete',
+        `Deleted patient ${target.patientId} (${target.patientName}) and ${deletedAppointmentsCount} appointment(s).`
+      );
+
+      res.json({
+        deletedPatientId: target.patientId,
+        deletedAppointmentsCount,
+      });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // Add live timestamped note on a patient profile
+  app.post('/api/patients/:patientId/notes', async (req: AuthedRequest, res) => {
+    try {
+      const spreadsheetId = getSpreadsheetId(req);
+      const data = await readAllClinicData(req.accessToken!, spreadsheetId);
+      const role = resolveUserRole(
+        data.users,
+        req.googleUser!.email,
+        data.settings.connectedAccount
+      );
+      assertRole(role, ['Administrator', 'Reception', 'Doctor']);
+
+      const targetId = String(req.params.patientId || '').trim().toUpperCase();
+      const patient = data.patients.find((p) => p.patientId.trim().toUpperCase() === targetId);
+      if (!patient) throw new GoogleApiError(404, 'Patient not found.');
+
+      const content = String(req.body?.content || '').trim();
+      if (!content) throw new GoogleApiError(400, 'Note text is required.');
+
+      await ensurePatientNotesTab(req.accessToken!, spreadsheetId);
+
+      const note: PatientNote = {
+        noteId: `NOTE-${Date.now()}-${Math.floor(Math.random() * 1000)
+          .toString()
+          .padStart(3, '0')}`,
+        patientId: patient.patientId,
+        content,
+        createdAt: new Date().toISOString(),
+        authorEmail: req.googleUser!.email,
+        authorName: req.googleUser!.name || req.googleUser!.email.split('@')[0],
+      };
+
+      await appendRows(req.accessToken!, spreadsheetId, SHEET_TABS.PATIENT_NOTES, [
+        patientNoteToRow(note),
+      ]);
+      res.status(201).json({ note });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // Delete a note from a patient profile
+  app.delete('/api/patients/:patientId/notes/:noteId', async (req: AuthedRequest, res) => {
+    try {
+      const spreadsheetId = getSpreadsheetId(req);
+      const data = await readAllClinicData(req.accessToken!, spreadsheetId);
+      const role = resolveUserRole(
+        data.users,
+        req.googleUser!.email,
+        data.settings.connectedAccount
+      );
+      assertRole(role, ['Administrator', 'Reception', 'Doctor']);
+
+      const noteId = String(req.params.noteId || '').trim();
+      const remaining = data.patientNotes.filter((n) => n.noteId !== noteId);
+      if (remaining.length === data.patientNotes.length) {
+        throw new GoogleApiError(404, 'Note not found.');
+      }
+
+      await ensurePatientNotesTab(req.accessToken!, spreadsheetId);
+      await replaceTabRows(
+        req.accessToken!,
+        spreadsheetId,
+        SHEET_TABS.PATIENT_NOTES,
+        'F',
+        remaining.map(patientNoteToRow)
+      );
+      res.json({ deletedNoteId: noteId });
     } catch (err) {
       handleError(res, err);
     }
@@ -441,6 +630,7 @@ export function createApiApp(): express.Express {
 
       const incoming: Array<{
         patientId: string;
+        fileNumber?: string;
         patientName: string;
         category: PatientCategory;
         phone1: string;
@@ -485,6 +675,10 @@ export function createApiApp(): express.Express {
             const prev = working[idx];
             working[idx] = {
               ...prev,
+              fileNumber:
+                rec.fileNumber !== undefined
+                  ? String(rec.fileNumber || '').trim() || prev.fileNumber
+                  : prev.fileNumber,
               patientName: name,
               category,
               phone1: normalizePhoneText(rec.phone1),
@@ -501,6 +695,7 @@ export function createApiApp(): express.Express {
         } else {
           const newPatient: Patient = {
             patientId: id,
+            fileNumber: String(rec.fileNumber || '').trim() || undefined,
             patientName: name,
             category,
             phone1: normalizePhoneText(rec.phone1),
@@ -524,7 +719,7 @@ export function createApiApp(): express.Express {
           req.accessToken!,
           spreadsheetId,
           SHEET_TABS.PATIENTS,
-          'J',
+          'K',
           working.map(patientToRow)
         );
       } else if (toAppend.length > 0) {
@@ -621,6 +816,46 @@ export function createApiApp(): express.Express {
         updatedList.map(doctorToRow)
       );
       res.json({ doctor: updated });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // Delete doctor completely (historical appointments keep the stored doctor name text)
+  app.delete('/api/doctors/:doctorId', async (req: AuthedRequest, res) => {
+    try {
+      const spreadsheetId = getSpreadsheetId(req);
+      const data = await readAllClinicData(req.accessToken!, spreadsheetId);
+      const role = resolveUserRole(
+        data.users,
+        req.googleUser!.email,
+        data.settings.connectedAccount
+      );
+      assertRole(role, ['Administrator']);
+
+      const targetId = String(req.params.doctorId || '').trim().toUpperCase();
+      const target = data.doctors.find((d) => d.doctorId.trim().toUpperCase() === targetId);
+      if (!target) throw new GoogleApiError(404, 'Doctor not found.');
+
+      const remaining = data.doctors.filter(
+        (d) => d.doctorId.trim().toUpperCase() !== targetId
+      );
+      await replaceTabRows(
+        req.accessToken!,
+        spreadsheetId,
+        SHEET_TABS.DOCTORS,
+        'D',
+        remaining.map(doctorToRow)
+      );
+
+      await appendLog(
+        req.accessToken!,
+        spreadsheetId,
+        'INFO',
+        'doctorDelete',
+        `Deleted doctor ${target.doctorId} (${target.doctorName}).`
+      );
+      res.json({ deletedDoctorId: target.doctorId });
     } catch (err) {
       handleError(res, err);
     }

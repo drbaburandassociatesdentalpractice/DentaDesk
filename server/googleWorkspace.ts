@@ -8,6 +8,7 @@ import type {
   NotificationType,
   Patient,
   PatientCategory,
+  PatientNote,
   PatientStatus,
   SyncLogEntry,
   UserAccountStatus,
@@ -30,6 +31,7 @@ export const SHEET_TABS = {
   NOTIFICATIONS: 'NOTIFICATIONS',
   USERS: 'USERS',
   LOGS: 'LOGS',
+  PATIENT_NOTES: 'PATIENT_NOTES',
 } as const;
 
 export const HEADERS = {
@@ -44,6 +46,7 @@ export const HEADERS = {
     'Status',
     'Added Date',
     'Updated Date',
+    'File No. / Old ID',
   ],
   APPOINTMENTS: [
     'Appointment ID',
@@ -85,6 +88,7 @@ export const HEADERS = {
   ],
   USERS: ['User ID', 'Email', 'Name', 'Role', 'Status', 'Added Date'],
   LOGS: ['Timestamp', 'Source', 'Level', 'Message'],
+  PATIENT_NOTES: ['Note ID', 'Patient ID', 'Content', 'Created At', 'Author Email', 'Author Name'],
 } as const;
 
 export class GoogleApiError extends Error {
@@ -363,6 +367,12 @@ export async function ensureClinicSchema(
         range: `'${tab}'!A1`,
         values: [[...HEADERS[tab]]],
       });
+    } else if (tab === SHEET_TABS.PATIENTS && (vals[0] || []).length < HEADERS.PATIENTS.length) {
+      // Safely add newly introduced optional File No. / Old ID header (column K) on existing sheets
+      headerData.push({
+        range: `'${SHEET_TABS.PATIENTS}'!K1`,
+        values: [[HEADERS.PATIENTS[10]]],
+      });
     }
   });
 
@@ -550,6 +560,7 @@ export function rowToPatient(row: string[]): Patient | null {
   const status: PatientStatus = statRaw === 'Inactive' ? 'Inactive' : 'Active';
   return {
     patientId,
+    fileNumber: (row[10] || '').trim() || undefined,
     patientName: (row[1] || '').trim(),
     category,
     phone1: String(row[3] ?? '').replace(/^'/, '').trim(),
@@ -574,6 +585,7 @@ export function patientToRow(p: Patient): string[] {
     p.status,
     p.addedDate,
     p.updatedDate,
+    p.fileNumber || '',
   ];
 }
 
@@ -716,6 +728,24 @@ export function userToRow(u: UserRecord): string[] {
   return [u.userId, u.email.toLowerCase(), u.name, u.role, u.status, u.addedDate];
 }
 
+export function rowToPatientNote(row: string[]): PatientNote | null {
+  const noteId = (row[0] || '').trim();
+  const patientId = (row[1] || '').trim();
+  if (!noteId || !patientId) return null;
+  return {
+    noteId,
+    patientId,
+    content: (row[2] || '').trim(),
+    createdAt: (row[3] || '').trim(),
+    authorEmail: (row[4] || '').trim(),
+    authorName: (row[5] || '').trim(),
+  };
+}
+
+export function patientNoteToRow(n: PatientNote): string[] {
+  return [n.noteId, n.patientId, n.content, n.createdAt, n.authorEmail, n.authorName];
+}
+
 export function rowsToSettings(rows: string[][], spreadsheetId: string): AppSettings {
   const map = new Map<string, string>();
   for (const r of rows) {
@@ -774,7 +804,7 @@ export function settingsToRows(s: AppSettings): string[][] {
 
 export async function readAllClinicData(accessToken: string, spreadsheetId: string) {
   const ranges = [
-    `'${SHEET_TABS.PATIENTS}'!A2:J`,
+    `'${SHEET_TABS.PATIENTS}'!A2:K`,
     `'${SHEET_TABS.APPOINTMENTS}'!A2:Q`,
     `'${SHEET_TABS.DOCTORS}'!A2:D`,
     `'${SHEET_TABS.SETTINGS}'!A2:B`,
@@ -812,7 +842,56 @@ export async function readAllClinicData(accessToken: string, spreadsheetId: stri
       message: r[3] || '',
     }));
 
-  return { patients, appointments, doctors, settings, notifications, users, logs };
+  let patientNotes: PatientNote[] = [];
+  try {
+    const noteRows = await readSheetValues(
+      accessToken,
+      spreadsheetId,
+      `'${SHEET_TABS.PATIENT_NOTES}'!A2:F`
+    );
+    patientNotes = noteRows.map(rowToPatientNote).filter((x): x is PatientNote => x !== null);
+  } catch {
+    patientNotes = [];
+  }
+
+  return { patients, appointments, doctors, settings, notifications, users, logs, patientNotes };
+}
+
+export async function ensurePatientNotesTab(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<void> {
+  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const exists = meta.sheets.some((s) => s.properties.title === SHEET_TABS.PATIENT_NOTES);
+  if (exists) return;
+
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: SHEET_TABS.PATIENT_NOTES,
+                gridProperties: { frozenRowCount: 1 },
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${SHEET_TABS.PATIENT_NOTES}'!A1:F1`)}?valueInputOption=RAW`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ values: [[...HEADERS.PATIENT_NOTES]] }),
+    }
+  );
 }
 
 // ---------- Google Calendar API Helpers ----------
@@ -941,6 +1020,28 @@ export async function updateCalendarEvent(params: {
     if (err instanceof GoogleApiError && err.status === 404) {
       // Recreate event if manually deleted in Google Calendar (while preserving appointment history)
       return createCalendarEvent({ accessToken, calendarId: targetCal, appointment, patient, timeZone });
+    }
+    throw err;
+  }
+}
+
+export async function deleteCalendarEvent(params: {
+  accessToken: string;
+  calendarId: string;
+  eventId: string;
+}): Promise<void> {
+  const { accessToken, calendarId, eventId } = params;
+  if (!eventId) return;
+  const targetCal = calendarId || 'primary';
+  try {
+    await googleFetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCal)}/events/${encodeURIComponent(eventId)}`,
+      accessToken,
+      { method: 'DELETE' }
+    );
+  } catch (err) {
+    if (err instanceof GoogleApiError && (err.status === 404 || err.status === 410)) {
+      return;
     }
     throw err;
   }

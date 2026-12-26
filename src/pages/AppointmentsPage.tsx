@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarPlus,
   ChevronLeft,
   ChevronRight,
   RefreshCw,
   Search,
+  Share2,
 } from 'lucide-react';
 import type {
   Appointment,
@@ -23,7 +24,10 @@ import {
   sortAppointmentsChronologically,
 } from '../utils/appointmentLogic';
 import { matchesPatientSearch } from '../utils/patientLogic';
-import { AppointmentStatusLabel, CategoryLabel } from '../components/StatusLabels';
+import { getCategoryColor, getDoctorColor } from '../utils/colorUtils';
+import { AppointmentStatusLabel, CategoryLabel, DoctorLabel } from '../components/StatusLabels';
+
+export type AppointmentsViewTab = 'today' | 'tomorrow' | 'upcoming' | 'past' | 'missed' | 'calendar';
 
 interface AppointmentsPageProps {
   appointments: Appointment[];
@@ -32,7 +36,10 @@ interface AppointmentsPageProps {
   timeZone: string;
   userRole: UserRole;
   syncingCalendar: boolean;
+  initialTab?: AppointmentsViewTab;
+  tabNonce?: number;
   onSyncCalendar: () => void;
+  onShareSchedule: (date: string, doctorId: string) => void;
   onSchedule: () => void;
   onEdit: (appt: Appointment) => void;
   onReschedule: (appt: Appointment) => void;
@@ -41,7 +48,6 @@ interface AppointmentsPageProps {
   onViewPatient: (patientId: string) => void;
 }
 
-type ViewTab = 'today' | 'tomorrow' | 'upcoming' | 'past' | 'missed' | 'calendar';
 type CalendarMode = 'day' | 'week' | 'month';
 
 export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
@@ -51,7 +57,10 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
   timeZone,
   userRole,
   syncingCalendar,
+  initialTab = 'today',
+  tabNonce = 0,
   onSyncCalendar,
+  onShareSchedule,
   onSchedule,
   onEdit,
   onReschedule,
@@ -63,7 +72,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
   const todayStr = getLocalDateString(new Date(), timeZone);
   const tomorrowStr = addDaysToDateString(todayStr, 1);
 
-  const [tab, setTab] = useState<ViewTab>('today');
+  const [tab, setTab] = useState<AppointmentsViewTab>(initialTab);
   const [calendarMode, setCalendarMode] = useState<CalendarMode>('week');
   const [anchorDate, setAnchorDate] = useState(todayStr);
 
@@ -73,9 +82,18 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
   const [patientSearch, setPatientSearch] = useState('');
   const [dateFilter, setDateFilter] = useState('');
 
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, tabNonce]);
+
   const patientMap = useMemo(
     () => new Map(patients.map((p) => [p.patientId.trim().toUpperCase(), p])),
     [patients]
+  );
+
+  const missedCount = useMemo(
+    () => appointments.filter((a) => a.status === 'Missed').length,
+    [appointments]
   );
 
   const baseFiltered = useMemo(() => {
@@ -156,6 +174,8 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
   }, [anchorDate]);
 
   const weekDates = useMemo(() => getWeekDates(anchorDate), [anchorDate]);
+  const orthoTheme = getCategoryColor('Ortho');
+  const generalTheme = getCategoryColor('General');
 
   return (
     <div className="space-y-5">
@@ -168,6 +188,20 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              const targetDate =
+                tab === 'calendar'
+                  ? anchorDate
+                  : dateFilter || (tab === 'tomorrow' ? tomorrowStr : todayStr);
+              onShareSchedule(targetDate, doctorFilter);
+            }}
+            className="inline-flex items-center gap-2 rounded-lg border border-[#173782] bg-white px-3.5 py-2 text-sm font-semibold text-[#173782] hover:bg-[#eef2fa]"
+          >
+            <Share2 className="h-4 w-4" />
+            Share / PNG
+          </button>
           {canManage && (
             <button
               type="button"
@@ -193,30 +227,90 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
       </div>
 
       {/* View Tabs */}
-      <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit max-w-full overflow-x-auto">
-        {(
-          [
-            ['today', 'Today'],
-            ['tomorrow', 'Tomorrow'],
-            ['upcoming', 'Upcoming'],
-            ['past', 'Past'],
-            ['missed', 'Missed'],
-            ['calendar', 'Calendar'],
-          ] as Array<[ViewTab, string]>
-        ).map(([key, label]) => (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit max-w-full overflow-x-auto">
+          {(
+            [
+              ['today', 'Today'],
+              ['tomorrow', 'Tomorrow'],
+              ['upcoming', 'Upcoming'],
+              ['past', 'Past'],
+              ['missed', 'Missed'],
+              ['calendar', 'Calendar'],
+            ] as Array<[AppointmentsViewTab, string]>
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                tab === key
+                  ? key === 'missed'
+                    ? 'bg-red-600 text-white shadow-sm'
+                    : 'bg-white text-[#173782] shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {label}
+              {key === 'missed' && missedCount > 0 && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                    tab === 'missed' ? 'bg-red-700 text-white' : 'bg-red-100 text-red-700'
+                  }`}
+                >
+                  {missedCount}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+
+        {/* Interactive Doctor & Category Color Bar Legend */}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {doctors.map((d) => {
+            const theme = getDoctorColor(d.doctorId, doctors);
+            const active = doctorFilter === d.doctorId;
+            return (
+              <button
+                key={d.doctorId}
+                type="button"
+                onClick={() => setDoctorFilter(active ? 'All' : d.doctorId)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors ${
+                  active
+                    ? `${theme.softBgClass} ${theme.borderClass} ${theme.textClass} font-semibold`
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span className={`h-3 w-1 rounded-full ${theme.barClass}`} />
+                {d.doctorName}
+              </button>
+            );
+          })}
           <button
-            key={key}
             type="button"
-            onClick={() => setTab(key)}
-            className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-              tab === key
-                ? 'bg-white text-[#173782] shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            onClick={() => setCategoryFilter(categoryFilter === 'Ortho' ? 'All' : 'Ortho')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors ${
+              categoryFilter === 'Ortho'
+                ? `${orthoTheme.softBgClass} ${orthoTheme.borderClass} ${orthoTheme.textClass} font-semibold`
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
             }`}
           >
-            {label}
+            <span className={`h-2 w-2 rounded-full ${orthoTheme.dotClass}`} />
+            Ortho
           </button>
-        ))}
+          <button
+            type="button"
+            onClick={() => setCategoryFilter(categoryFilter === 'General' ? 'All' : 'General')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors ${
+              categoryFilter === 'General'
+                ? `${generalTheme.softBgClass} ${generalTheme.borderClass} ${generalTheme.textClass} font-semibold`
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span className={`h-2 w-2 rounded-full ${generalTheme.dotClass}`} />
+            General
+          </button>
+        </div>
       </div>
 
       {/* Filters */}
@@ -227,7 +321,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
             type="search"
             value={patientSearch}
             onChange={(e) => setPatientSearch(e.target.value)}
-            placeholder="Filter by patient ID, name, or phone..."
+            placeholder="Filter by ID, File No., name, or phone..."
             aria-label="Filter appointments by patient"
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900"
           />
@@ -341,44 +435,68 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                 sortAppointmentsChronologically(
                   baseFiltered.filter((a) => a.date === anchorDate),
                   'asc'
-                ).map((a) => (
-                  <div
-                    key={a.appointmentId}
-                    className={`flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 ${
-                      a.status === 'Missed' ? 'bg-red-50/40' : ''
-                    }`}
-                  >
-                    <div className="flex items-start gap-4">
-                      <div className="w-20 shrink-0 font-mono text-sm font-semibold tabular-nums text-[#173782]">
-                        {formatTime12h(a.time)}
+                ).map((a) => {
+                  const docTheme = getDoctorColor(a.doctorId || a.doctorName, doctors);
+                  const patient = patientMap.get(a.patientId.trim().toUpperCase());
+                  return (
+                    <div
+                      key={a.appointmentId}
+                      className={`flex flex-wrap items-center justify-between gap-4 border-l-4 px-5 py-3.5 ${
+                        a.status === 'Missed' ? 'bg-red-50/40' : ''
+                      }`}
+                      style={{ borderLeftColor: a.status === 'Missed' ? '#dc2626' : docTheme.hex }}
+                    >
+                      <div className="flex items-start gap-4">
+                        <div className="w-20 shrink-0 font-mono text-sm font-semibold tabular-nums text-[#173782]">
+                          {formatTime12h(a.time)}
+                        </div>
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => onViewPatient(a.patientId)}
+                            className="font-semibold text-slate-900 hover:text-[#173782] hover:underline"
+                          >
+                            {a.patientName}
+                          </button>
+                          <p className="text-xs text-slate-500 flex flex-wrap items-center gap-1.5">
+                            <span>{a.patientId}</span>
+                            {patient && (
+                              <>
+                                <span>·</span>
+                                <CategoryLabel category={patient.category} />
+                              </>
+                            )}
+                            <span>·</span>
+                            <span>{a.doctorName}</span>
+                            <span>· {a.durationMinutes} min</span>
+                          </p>
+                          {a.notes && (
+                            <p className="mt-0.5 text-xs text-slate-600">Note: {a.notes}</p>
+                          )}
+                        </div>
                       </div>
-                      <div>
+                      <div className="flex items-center gap-3">
+                        <AppointmentStatusLabel status={a.status} />
                         <button
                           type="button"
-                          onClick={() => onViewPatient(a.patientId)}
-                          className="font-semibold text-slate-900 hover:text-[#173782] hover:underline"
+                          onClick={() => onEdit(a)}
+                          className="text-xs font-medium text-slate-600 hover:text-[#173782] hover:underline"
                         >
-                          {a.patientName}
+                          Edit / Note
                         </button>
-                        <p className="text-xs text-slate-500">
-                          {a.patientId} · {a.doctorName} · {a.durationMinutes} min
-                        </p>
+                        {canManage && a.status === 'Upcoming' && (
+                          <button
+                            type="button"
+                            onClick={() => onReschedule(a)}
+                            className="text-xs font-medium text-[#173782] hover:underline"
+                          >
+                            Reschedule
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <AppointmentStatusLabel status={a.status} />
-                      {canManage && a.status === 'Upcoming' && (
-                        <button
-                          type="button"
-                          onClick={() => onReschedule(a)}
-                          className="text-xs font-medium text-[#173782] hover:underline"
-                        >
-                          Reschedule
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
@@ -411,26 +529,41 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                       {dayAppts.length === 0 ? (
                         <p className="text-[11px] text-slate-400">Open</p>
                       ) : (
-                        dayAppts.map((a) => (
-                          <button
-                            key={a.appointmentId}
-                            type="button"
-                            onClick={() => onViewPatient(a.patientId)}
-                            className={`w-full rounded-md border px-2 py-1.5 text-left text-xs transition-colors ${
-                              a.status === 'Missed'
-                                ? 'border-red-200 bg-red-50 text-red-900'
-                                : a.status === 'Completed'
-                                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                                : 'border-slate-200 bg-slate-50 text-slate-900 hover:border-[#173782]'
-                            }`}
-                          >
-                            <div className="font-mono text-[11px] font-semibold tabular-nums">
-                              {formatTime12h(a.time)}
-                            </div>
-                            <div className="truncate font-medium">{a.patientName}</div>
-                            <div className="truncate text-[11px] opacity-75">{a.doctorName}</div>
-                          </button>
-                        ))
+                        dayAppts.map((a) => {
+                          const docTheme = getDoctorColor(a.doctorId || a.doctorName, doctors);
+                          const patient = patientMap.get(a.patientId.trim().toUpperCase());
+                          return (
+                            <button
+                              key={a.appointmentId}
+                              type="button"
+                              onClick={() => onViewPatient(a.patientId)}
+                              className={`w-full rounded-md border border-l-4 px-2 py-1.5 text-left text-xs transition-colors ${
+                                a.status === 'Missed'
+                                  ? 'border-red-200 bg-red-50 text-red-900'
+                                  : a.status === 'Completed'
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                  : 'border-slate-200 bg-white text-slate-900 hover:border-[#173782]'
+                              }`}
+                              style={{ borderLeftColor: a.status === 'Missed' ? '#dc2626' : docTheme.hex }}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-mono text-[11px] font-semibold tabular-nums">
+                                  {formatTime12h(a.time)}
+                                </span>
+                                {patient && (
+                                  <span
+                                    className={`h-2 w-2 rounded-full shrink-0 ${
+                                      getCategoryColor(patient.category).dotClass
+                                    }`}
+                                    title={patient.category}
+                                  />
+                                )}
+                              </div>
+                              <div className="truncate font-medium">{a.patientName}</div>
+                              <div className="truncate text-[11px] opacity-75">{a.doctorName}</div>
+                            </button>
+                          );
+                        })
                       )}
                     </div>
                   </div>
@@ -476,20 +609,22 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                         {dayNum}
                       </div>
                       <div className="mt-1 space-y-1">
-                        {dayAppts.slice(0, 2).map((a) => (
-                          <div
-                            key={a.appointmentId}
-                            className={`truncate rounded px-1 py-0.5 text-[10px] font-medium ${
-                              a.status === 'Missed'
-                                ? 'bg-red-50 text-red-700'
-                                : a.status === 'Completed'
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-[#eef2fa] text-[#173782]'
-                            }`}
-                          >
-                            {a.time} {a.patientName}
-                          </div>
-                        ))}
+                        {dayAppts.slice(0, 2).map((a) => {
+                          const docTheme = getDoctorColor(a.doctorId || a.doctorName, doctors);
+                          return (
+                            <div
+                              key={a.appointmentId}
+                              className="truncate rounded border-l-2 px-1 py-0.5 text-[10px] font-medium"
+                              style={{
+                                borderLeftColor: a.status === 'Missed' ? '#dc2626' : docTheme.hex,
+                                backgroundColor: a.status === 'Missed' ? '#fef2f2' : docTheme.softBg,
+                                color: a.status === 'Missed' ? '#b91c1c' : docTheme.text,
+                              }}
+                            >
+                              {a.time} {a.patientName}
+                            </div>
+                          );
+                        })}
                         {dayAppts.length > 2 && (
                           <div className="text-[10px] text-slate-500 tabular-nums">
                             +{dayAppts.length - 2} more
@@ -527,6 +662,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {listAppointments.map((a) => {
                     const patient = patientMap.get(a.patientId.trim().toUpperCase());
+                    const docTheme = getDoctorColor(a.doctorId || a.doctorName, doctors);
                     return (
                       <tr
                         key={a.appointmentId}
@@ -534,7 +670,10 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                           a.status === 'Missed' ? 'bg-red-50/35' : ''
                         }`}
                       >
-                        <td className="px-4 py-3 tabular-nums whitespace-nowrap">
+                        <td
+                          className="px-4 py-3 tabular-nums whitespace-nowrap border-l-4"
+                          style={{ borderLeftColor: a.status === 'Missed' ? '#dc2626' : docTheme.hex }}
+                        >
                           <div className="font-medium text-slate-900">
                             {formatDateFriendly(a.date, todayStr)}
                           </div>
@@ -542,15 +681,25 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                             {formatTime12h(a.time)} · {a.durationMinutes} min
                           </div>
                         </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
+                        <td className="px-4 py-3">
                           <button
                             type="button"
                             onClick={() => onViewPatient(a.patientId)}
-                            className="font-medium text-slate-900 hover:text-[#173782] hover:underline"
+                            className="font-medium text-slate-900 hover:text-[#173782] hover:underline whitespace-nowrap"
                           >
                             {a.patientName}
                           </button>
-                          <div className="text-xs font-mono text-slate-500">{a.patientId}</div>
+                          <div className="text-xs font-mono text-slate-500 whitespace-nowrap">
+                            {a.patientId}
+                            {patient?.fileNumber && (
+                              <span className="text-slate-400"> · File #{patient.fileNumber}</span>
+                            )}
+                          </div>
+                          {a.notes && (
+                            <p className="mt-0.5 max-w-[260px] truncate text-xs text-slate-500">
+                              Note: {a.notes}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           {patient ? <CategoryLabel category={patient.category} /> : '—'}
@@ -558,7 +707,13 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                         <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
                           {patient?.phone1 || '—'}
                         </td>
-                        <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{a.doctorName}</td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <DoctorLabel
+                            doctorId={a.doctorId}
+                            doctorName={a.doctorName}
+                            doctors={doctors}
+                          />
+                        </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           <AppointmentStatusLabel status={a.status} />
                           {a.originalAppointmentId && (
@@ -578,15 +733,13 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                                 Complete
                               </button>
                             )}
-                            {canManage && a.status === 'Upcoming' && (
-                              <button
-                                type="button"
-                                onClick={() => onEdit(a)}
-                                className="text-slate-700 hover:underline"
-                              >
-                                Edit
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => onEdit(a)}
+                              className="text-slate-700 hover:underline"
+                            >
+                              {a.status === 'Upcoming' ? 'Edit' : 'Note'}
+                            </button>
                             {canManage && (a.status === 'Upcoming' || a.status === 'Missed') && (
                               <button
                                 type="button"

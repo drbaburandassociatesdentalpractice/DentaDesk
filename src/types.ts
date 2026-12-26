@@ -14,6 +14,7 @@ export type NotificationType = 'upcoming_24h' | 'upcoming_1h' | 'upcoming_15m' |
 
 export interface Patient {
   patientId: string;
+  fileNumber?: string; // Optional old/manual paper file number
   patientName: string;
   category: PatientCategory;
   phone1: string;
@@ -107,12 +108,31 @@ export interface SyncLogEntry {
   message: string;
 }
 
+export interface PatientNote {
+  noteId: string;
+  patientId: string;
+  content: string;
+  createdAt: string; // ISO timestamp
+  authorEmail: string;
+  authorName: string;
+}
+
+export type VisitInactivityFilter =
+  | 'all'
+  | 'never'
+  | 'day'
+  | 'week'
+  | 'month'
+  | 'quarter'
+  | 'year';
+
 export interface ClinicDataBundle {
   patients: Patient[];
   appointments: Appointment[];
   doctors: Doctor[];
   notifications: NotificationRecord[];
   users: UserRecord[];
+  patientNotes: PatientNote[];
   settings: AppSettings;
   logs: SyncLogEntry[];
   currentUserRole: UserRole;
@@ -130,6 +150,7 @@ export type RowAction = 'import' | 'update' | 'skip';
 
 export type ImportFieldKey =
   | 'patientId'
+  | 'fileNumber'
   | 'patientName'
   | 'category'
   | 'phone1'
@@ -149,6 +170,7 @@ export interface ValidatedImportRow {
   rowIndex: number;
   originalPatientId: string;
   resolvedPatientId: string;
+  fileNumber: string;
   idWasGenerated: boolean;
   patientName: string;
   rawCategory: string;

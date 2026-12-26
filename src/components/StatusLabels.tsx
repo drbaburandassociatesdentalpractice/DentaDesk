@@ -1,19 +1,45 @@
 import React from 'react';
-import type { AppointmentStatus, DoctorStatus, PatientCategory, PatientStatus } from '../types';
+import type {
+  AppointmentStatus,
+  Doctor,
+  DoctorStatus,
+  PatientCategory,
+  PatientStatus,
+} from '../types';
+import { getCategoryColor, getDoctorColor } from '../utils/colorUtils';
 
 /**
- * Unboxed typographic status and category labels per clean SaaS table discipline
- * (no decorative pill boxes or capsules; paired with semantic text colors and explicit text).
+ * Clean typographic status, category, and doctor labels with crisp color indicators.
  */
-export const CategoryLabel: React.FC<{ category: PatientCategory }> = ({ category }) => (
-  <span
-    className={`text-sm font-medium ${
-      category === 'Ortho' ? 'text-[#173782]' : 'text-slate-700'
-    }`}
-  >
-    {category}
-  </span>
-);
+export const CategoryLabel: React.FC<{ category: PatientCategory }> = ({ category }) => {
+  const theme = getCategoryColor(category);
+  return (
+    <span className={`inline-flex items-center gap-1.5 text-sm font-semibold ${theme.textClass}`}>
+      <span
+        className={`h-2 w-2 rounded-full shrink-0 ${theme.dotClass}`}
+        aria-hidden="true"
+      />
+      {category}
+    </span>
+  );
+};
+
+export const DoctorLabel: React.FC<{
+  doctorId?: string;
+  doctorName: string;
+  doctors?: Doctor[];
+}> = ({ doctorId, doctorName, doctors }) => {
+  const theme = getDoctorColor(doctorId || doctorName, doctors);
+  return (
+    <span className="inline-flex items-center gap-2 text-sm text-slate-800 whitespace-nowrap">
+      <span
+        className={`h-3.5 w-1 rounded-full shrink-0 ${theme.barClass}`}
+        aria-hidden="true"
+      />
+      <span>{doctorName}</span>
+    </span>
+  );
+};
 
 export const PatientStatusLabel: React.FC<{ status: PatientStatus | DoctorStatus }> = ({ status }) => (
   <span

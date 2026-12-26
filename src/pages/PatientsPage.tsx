@@ -1,58 +1,122 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpDown,
   Download,
   Edit2,
   Eye,
   Search,
+  Trash2,
   Upload,
   UserPlus,
 } from 'lucide-react';
-import type { Patient, PatientCategory, PatientStatus, UserRole } from '../types';
+import type {
+  Appointment,
+  Patient,
+  PatientCategory,
+  PatientStatus,
+  UserRole,
+  VisitInactivityFilter,
+} from '../types';
 import {
   buildPatientsBackupCsv,
   matchesPatientSearch,
 } from '../utils/patientLogic';
+import {
+  formatDateFriendly,
+  formatDaysAgo,
+  getDaysSinceLastVisit,
+  getLastCompletedVisitDate,
+  getLocalDateString,
+  matchesVisitInactivityFilter,
+} from '../utils/appointmentLogic';
+import { getCategoryColor } from '../utils/colorUtils';
 import { CategoryLabel, PatientStatusLabel } from '../components/StatusLabels';
 
 interface PatientsPageProps {
   patients: Patient[];
+  appointments: Appointment[];
+  timeZone: string;
   userRole: UserRole;
+  initialCategory?: 'All' | PatientCategory;
+  initialStatus?: 'All' | PatientStatus;
+  initialInactivity?: VisitInactivityFilter;
+  filterNonce?: number;
   onAddPatient: () => void;
   onImportPatients: () => void;
   onEditPatient: (patient: Patient) => void;
   onViewPatient: (patientId: string) => void;
   onToggleStatus: (patient: Patient) => void;
+  onDeletePatient: (patient: Patient) => void;
 }
 
-type SortKey = 'patientId' | 'patientName' | 'category' | 'status';
+type SortKey = 'patientId' | 'patientName' | 'category' | 'status' | 'lastVisit';
 
 export const PatientsPage: React.FC<PatientsPageProps> = ({
   patients,
+  appointments,
+  timeZone,
   userRole,
+  initialCategory = 'All',
+  initialStatus = 'All',
+  initialInactivity = 'all',
+  filterNonce = 0,
   onAddPatient,
   onImportPatients,
   onEditPatient,
   onViewPatient,
   onToggleStatus,
+  onDeletePatient,
 }) => {
   const canManage = userRole === 'Administrator' || userRole === 'Reception';
+  const todayStr = getLocalDateString(new Date(), timeZone);
   const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<'All' | PatientCategory>('All');
-  const [statusFilter, setStatusFilter] = useState<'All' | PatientStatus>('All');
+  const [categoryFilter, setCategoryFilter] = useState<'All' | PatientCategory>(initialCategory);
+  const [statusFilter, setStatusFilter] = useState<'All' | PatientStatus>(initialStatus);
+  const [inactivityFilter, setInactivityFilter] =
+    useState<VisitInactivityFilter>(initialInactivity);
   const [sortKey, setSortKey] = useState<SortKey>('patientId');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
   const pageSize = 50;
 
+  useEffect(() => {
+    setCategoryFilter(initialCategory);
+    setStatusFilter(initialStatus);
+    setInactivityFilter(initialInactivity);
+    setPage(1);
+  }, [initialCategory, initialStatus, initialInactivity, filterNonce]);
+
+  const lastVisitInfo = useMemo(() => {
+    const map = new Map<string, { date: string | null; daysAgo: number | null }>();
+    for (const p of patients) {
+      map.set(p.patientId, {
+        date: getLastCompletedVisitDate(appointments, p.patientId),
+        daysAgo: getDaysSinceLastVisit(appointments, p.patientId, todayStr),
+      });
+    }
+    return map;
+  }, [patients, appointments, todayStr]);
+
+  const categoryCounts = useMemo(() => {
+    const ortho = patients.filter((p) => p.category === 'Ortho').length;
+    return { ortho, general: patients.length - ortho };
+  }, [patients]);
+
   const filtered = useMemo(() => {
     const list = patients.filter((p) => {
       if (categoryFilter !== 'All' && p.category !== categoryFilter) return false;
       if (statusFilter !== 'All' && p.status !== statusFilter) return false;
+      const info = lastVisitInfo.get(p.patientId);
+      if (!matchesVisitInactivityFilter(info?.daysAgo ?? null, inactivityFilter)) return false;
       if (search && !matchesPatientSearch(p, search)) return false;
       return true;
     });
     list.sort((a, b) => {
+      if (sortKey === 'lastVisit') {
+        const da = lastVisitInfo.get(a.patientId)?.daysAgo ?? Number.MAX_SAFE_INTEGER;
+        const db = lastVisitInfo.get(b.patientId)?.daysAgo ?? Number.MAX_SAFE_INTEGER;
+        return sortDir === 'asc' ? da - db : db - da;
+      }
       const cmp = String(a[sortKey]).localeCompare(String(b[sortKey]), undefined, {
         numeric: true,
         sensitivity: 'base',
@@ -60,7 +124,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
       return sortDir === 'asc' ? cmp : -cmp;
     });
     return list;
-  }, [patients, categoryFilter, statusFilter, search, sortKey, sortDir]);
+  }, [patients, categoryFilter, statusFilter, inactivityFilter, search, sortKey, sortDir, lastVisitInfo]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -84,6 +148,15 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const hasActiveFilters =
+    categoryFilter !== 'All' ||
+    statusFilter !== 'All' ||
+    inactivityFilter !== 'all' ||
+    search.trim() !== '';
+
+  const orthoTheme = getCategoryColor('Ortho');
+  const generalTheme = getCategoryColor('General');
 
   return (
     <div className="space-y-5">
@@ -129,6 +202,69 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
         </div>
       </div>
 
+      {/* Category color bar legend / quick filter */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setCategoryFilter('All');
+            setPage(1);
+          }}
+          className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+            categoryFilter === 'All'
+              ? 'border-[#173782] bg-[#eef2fa] text-[#173782]'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          All ({patients.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setCategoryFilter('Ortho');
+            setPage(1);
+          }}
+          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+            categoryFilter === 'Ortho'
+              ? `${orthoTheme.borderClass} ${orthoTheme.softBgClass} ${orthoTheme.textClass}`
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <span className={`h-2.5 w-2.5 rounded-full ${orthoTheme.dotClass}`} />
+          Ortho ({categoryCounts.ortho})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setCategoryFilter('General');
+            setPage(1);
+          }}
+          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+            categoryFilter === 'General'
+              ? `${generalTheme.borderClass} ${generalTheme.softBgClass} ${generalTheme.textClass}`
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <span className={`h-2.5 w-2.5 rounded-full ${generalTheme.dotClass}`} />
+          General ({categoryCounts.general})
+        </button>
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearch('');
+              setCategoryFilter('All');
+              setStatusFilter('All');
+              setInactivityFilter('all');
+              setPage(1);
+            }}
+            className="ml-1 text-xs font-medium text-[#173782] hover:underline"
+          >
+            Clear filters
+          </button>
+        )}
+      </div>
+
       {/* Filters toolbar */}
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[240px]">
@@ -140,7 +276,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search by Patient ID, name, or any phone number..."
+            placeholder="Search by Patient ID, File No., name, or phone..."
             aria-label="Search patients"
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900"
           />
@@ -172,6 +308,28 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
           <option value="All">All Statuses</option>
           <option value="Active">Active</option>
           <option value="Inactive">Inactive</option>
+        </select>
+
+        <select
+          aria-label="Filter by last visit"
+          value={inactivityFilter}
+          onChange={(e) => {
+            setInactivityFilter(e.target.value as VisitInactivityFilter);
+            setPage(1);
+          }}
+          className={`rounded-lg border bg-white px-3 py-2 text-sm ${
+            inactivityFilter !== 'all'
+              ? 'border-amber-400 bg-amber-50 font-semibold text-amber-900'
+              : 'border-slate-300 text-slate-800'
+          }`}
+        >
+          <option value="all">Last Visit: Any</option>
+          <option value="never">Never Visited</option>
+          <option value="day">Not visited &gt; 1 Day</option>
+          <option value="week">Not visited &gt; 1 Week (7d)</option>
+          <option value="month">Not visited &gt; 1 Month (30d)</option>
+          <option value="quarter">Not visited &gt; Quarterly (90d)</option>
+          <option value="year">Not visited &gt; 1 Year (365d)</option>
         </select>
       </div>
 
@@ -247,6 +405,16 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
                   <th className="px-4 py-3">
                     <button
                       type="button"
+                      onClick={() => toggleSort('lastVisit')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900"
+                    >
+                      Last Visit
+                      <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                  <th className="px-4 py-3">
+                    <button
+                      type="button"
                       onClick={() => toggleSort('status')}
                       className="inline-flex items-center gap-1 hover:text-slate-900"
                     >
@@ -258,67 +426,102 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {pageRows.map((p) => (
-                  <tr key={p.patientId} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
-                      {p.patientId}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => onViewPatient(p.patientId)}
-                        className="hover:text-[#173782] hover:underline text-left"
+                {pageRows.map((p) => {
+                  const catTheme = getCategoryColor(p.category);
+                  const visit = lastVisitInfo.get(p.patientId);
+                  const daysAgo = visit?.daysAgo ?? null;
+                  const isOverdue = daysAgo === null || daysAgo >= 30;
+                  return (
+                    <tr key={p.patientId} className="hover:bg-slate-50/70">
+                      <td
+                        className="px-4 py-3 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap border-l-4"
+                        style={{ borderLeftColor: catTheme.hex }}
                       >
-                        {p.patientName}
-                      </button>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <CategoryLabel category={p.category} />
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
-                      <div>{p.phone1 || '—'}</div>
-                      {(p.phone2 || p.phone3) && (
-                        <div className="text-slate-400">
-                          {[p.phone2, p.phone3].filter(Boolean).join(', ')}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <PatientStatusLabel status={p.status} />
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-3 text-xs font-medium">
+                        <div>{p.patientId}</div>
+                        {p.fileNumber && (
+                          <div className="text-[11px] text-slate-400">File #{p.fileNumber}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => onViewPatient(p.patientId)}
-                          className="inline-flex items-center gap-1 text-[#173782] hover:underline"
+                          className="hover:text-[#173782] hover:underline text-left"
                         >
-                          <Eye className="h-3.5 w-3.5" />
-                          View
+                          {p.patientName}
                         </button>
-                        {canManage && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => onEditPatient(p)}
-                              className="inline-flex items-center gap-1 text-slate-700 hover:text-slate-900 hover:underline"
-                            >
-                              <Edit2 className="h-3.5 w-3.5" />
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onToggleStatus(p)}
-                              className="text-slate-500 hover:text-slate-800 hover:underline"
-                            >
-                              {p.status === 'Active' ? 'Set Inactive' : 'Set Active'}
-                            </button>
-                          </>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <CategoryLabel category={p.category} />
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
+                        <div>{p.phone1 || '—'}</div>
+                        {(p.phone2 || p.phone3) && (
+                          <div className="text-slate-400">
+                            {[p.phone2, p.phone3].filter(Boolean).join(', ')}
+                          </div>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="px-4 py-3 text-xs whitespace-nowrap tabular-nums">
+                        {visit?.date ? (
+                          <div>
+                            <div className="font-medium text-slate-800">
+                              {formatDateFriendly(visit.date, todayStr)}
+                            </div>
+                            <div className={isOverdue ? 'text-amber-700 font-medium' : 'text-slate-500'}>
+                              {formatDaysAgo(daysAgo)}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="font-medium text-amber-700">Never visited</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <PatientStatusLabel status={p.status} />
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3 text-xs font-medium">
+                          <button
+                            type="button"
+                            onClick={() => onViewPatient(p.patientId)}
+                            className="inline-flex items-center gap-1 text-[#173782] hover:underline"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            View
+                          </button>
+                          {canManage && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onEditPatient(p)}
+                                className="inline-flex items-center gap-1 text-slate-700 hover:text-slate-900 hover:underline"
+                              >
+                                <Edit2 className="h-3.5 w-3.5" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onToggleStatus(p)}
+                                className="text-slate-500 hover:text-slate-800 hover:underline"
+                              >
+                                {p.status === 'Active' ? 'Set Inactive' : 'Set Active'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeletePatient(p)}
+                                className="inline-flex items-center gap-1 text-red-600 hover:text-red-700 hover:underline"
+                                title={`Delete ${p.patientName}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Edit2, Plus } from 'lucide-react';
+import { Edit2, Plus, Trash2 } from 'lucide-react';
 import type { Appointment, Doctor, DoctorStatus, UserRole } from '../types';
+import { getDoctorColor } from '../utils/colorUtils';
 import { PatientStatusLabel } from '../components/StatusLabels';
 
 interface DoctorsPageProps {
@@ -11,6 +12,7 @@ interface DoctorsPageProps {
   onAddDoctor: (name: string) => Promise<void>;
   onUpdateDoctor: (doctorId: string, payload: { doctorName?: string; status?: DoctorStatus }) => Promise<void>;
   onRequestToggleStatus: (doctor: Doctor) => void;
+  onRequestDeleteDoctor: (doctor: Doctor) => void;
 }
 
 export const DoctorsPage: React.FC<DoctorsPageProps> = ({
@@ -21,6 +23,7 @@ export const DoctorsPage: React.FC<DoctorsPageProps> = ({
   onAddDoctor,
   onUpdateDoctor,
   onRequestToggleStatus,
+  onRequestDeleteDoctor,
 }) => {
   const isAdmin = userRole === 'Administrator';
   const [newName, setNewName] = useState('');
@@ -60,7 +63,7 @@ export const DoctorsPage: React.FC<DoctorsPageProps> = ({
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">Doctors</h1>
         <p className="mt-0.5 text-sm text-slate-500">
-          Manage clinic doctors. Deactivating a doctor preserves all historical appointment records.
+          Manage clinic doctors. Each doctor automatically gets a distinct color bar across schedules.
         </p>
       </div>
 
@@ -118,9 +121,13 @@ export const DoctorsPage: React.FC<DoctorsPageProps> = ({
                 {doctors.map((d) => {
                   const apptCount = appointments.filter((a) => a.doctorId === d.doctorId).length;
                   const isEditing = editingId === d.doctorId;
+                  const theme = getDoctorColor(d.doctorId, doctors);
                   return (
                     <tr key={d.doctorId} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-600">
+                      <td
+                        className="px-4 py-3 font-mono text-xs tabular-nums text-slate-600 border-l-4"
+                        style={{ borderLeftColor: theme.hex }}
+                      >
                         {d.doctorId}
                       </td>
                       <td className="px-4 py-3 font-medium text-slate-900">
@@ -149,7 +156,13 @@ export const DoctorsPage: React.FC<DoctorsPageProps> = ({
                             </button>
                           </div>
                         ) : (
-                          d.doctorName
+                          <span className="inline-flex items-center gap-2.5">
+                            <span
+                              className={`h-3 w-3 rounded-full shrink-0 ${theme.dotClass}`}
+                              aria-hidden="true"
+                            />
+                            {d.doctorName}
+                          </span>
                         )}
                       </td>
                       <td className="px-4 py-3">
@@ -179,6 +192,14 @@ export const DoctorsPage: React.FC<DoctorsPageProps> = ({
                               className="text-slate-600 hover:text-slate-900 hover:underline"
                             >
                               {d.status === 'Active' ? 'Deactivate' : 'Reactivate'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRequestDeleteDoctor(d)}
+                              className="inline-flex items-center gap-1 text-red-600 hover:text-red-700 hover:underline"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
                             </button>
                           </div>
                         </td>

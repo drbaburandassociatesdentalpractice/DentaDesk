@@ -1,44 +1,90 @@
-import React from 'react';
-import { CalendarPlus, Edit2, Phone, X } from 'lucide-react';
-import type { Appointment, Patient, UserRole } from '../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CalendarPlus, Clock, Edit2, MessageSquarePlus, Phone, Trash2, X } from 'lucide-react';
+import type { Appointment, Doctor, Patient, PatientNote, UserRole } from '../types';
 import {
   computePatientStats,
   formatDateFriendly,
+  formatDateTimeLive,
+  formatDaysAgo,
   formatTime12h,
+  getDaysSinceLastVisit,
   getLocalDateString,
   sortAppointmentsChronologically,
 } from '../utils/appointmentLogic';
+import { getCategoryColor, getDoctorColor } from '../utils/colorUtils';
 import { getAllPatientPhones } from '../utils/patientLogic';
-import { AppointmentStatusLabel, CategoryLabel, PatientStatusLabel } from './StatusLabels';
+import {
+  AppointmentStatusLabel,
+  CategoryLabel,
+  DoctorLabel,
+  PatientStatusLabel,
+} from './StatusLabels';
 
 interface PatientProfileModalProps {
   patient: Patient | null;
   appointments: Appointment[];
+  doctors: Doctor[];
+  patientNotes: PatientNote[];
   timeZone: string;
   userRole: UserRole;
+  busy?: boolean;
   onClose: () => void;
   onEdit: (patient: Patient) => void;
+  onDeletePatient: (patient: Patient) => void;
   onBookAppointment: (patientId: string) => void;
+  onEditAppointment: (appt: Appointment) => void;
   onUpdateAppointmentStatus: (appt: Appointment, status: Appointment['status']) => void;
   onRescheduleAppointment: (appt: Appointment) => void;
+  onAddNote: (patientId: string, content: string) => Promise<void>;
+  onDeleteNote: (patientId: string, noteId: string) => Promise<void>;
 }
 
 export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
   patient,
   appointments,
+  doctors,
+  patientNotes,
   timeZone,
   userRole,
+  busy = false,
   onClose,
   onEdit,
+  onDeletePatient,
   onBookAppointment,
+  onEditAppointment,
   onUpdateAppointmentStatus,
   onRescheduleAppointment,
+  onAddNote,
+  onDeleteNote,
 }) => {
+  const [noteText, setNoteText] = useState('');
+  const [postingNote, setPostingNote] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [liveClock, setLiveClock] = useState(() => new Date().toISOString());
+
+  useEffect(() => {
+    if (!patient) return;
+    setNoteText('');
+    setNoteError(null);
+    setLiveClock(new Date().toISOString());
+    const id = window.setInterval(() => setLiveClock(new Date().toISOString()), 15_000);
+    return () => window.clearInterval(id);
+  }, [patient?.patientId]);
+
+  const notesForPatient = useMemo(() => {
+    if (!patient) return [];
+    const target = patient.patientId.trim().toUpperCase();
+    return patientNotes
+      .filter((n) => n.patientId.trim().toUpperCase() === target)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [patient, patientNotes]);
+
   if (!patient) return null;
 
   const canManage = userRole === 'Administrator' || userRole === 'Reception';
   const todayStr = getLocalDateString(new Date(), timeZone);
   const stats = computePatientStats(appointments, patient.patientId, Date.now(), timeZone);
+  const daysSinceLastVisit = getDaysSinceLastVisit(appointments, patient.patientId, todayStr);
   const history = sortAppointmentsChronologically(
     appointments.filter(
       (a) => a.patientId.trim().toUpperCase() === patient.patientId.trim().toUpperCase()
@@ -46,6 +92,27 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
     'desc'
   );
   const phones = getAllPatientPhones(patient);
+  const catTheme = getCategoryColor(patient.category);
+
+  const handlePostNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const content = noteText.trim();
+    if (!content) {
+      setNoteError('Please enter a note before posting.');
+      return;
+    }
+    setPostingNote(true);
+    setNoteError(null);
+    try {
+      await onAddNote(patient.patientId, content);
+      setNoteText('');
+      setLiveClock(new Date().toISOString());
+    } catch (err) {
+      setNoteError(err instanceof Error ? err.message : 'Failed to post note.');
+    } finally {
+      setPostingNote(false);
+    }
+  };
 
   return (
     <div
@@ -54,12 +121,23 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
       aria-modal="true"
       aria-labelledby="patient-profile-title"
     >
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col rounded-xl border border-slate-200 bg-white shadow-xl">
+      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
+        {/* Category color accent bar */}
+        <div className="h-1.5 w-full shrink-0" style={{ backgroundColor: catTheme.hex }} />
+
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span className="font-mono tabular-nums">{patient.patientId}</span>
+              {patient.fileNumber && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums text-slate-700">
+                    File #{patient.fileNumber}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <CategoryLabel category={patient.category} />
               <span aria-hidden="true">·</span>
@@ -95,28 +173,40 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
           </button>
         </div>
 
-        {/* Actions + 4 Summary Stats */}
+        {/* Actions + Stats + Live Notes + Appointment History */}
         <div className="overflow-y-auto px-6 py-5 space-y-6">
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {canManage && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onBookAppointment(patient.patientId)}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#173782] px-4 py-2 text-sm font-semibold text-white hover:bg-[#122b68]"
+                  >
+                    <CalendarPlus className="h-4 w-4" />
+                    Book Appointment
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEdit(patient)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Edit2 className="h-4 w-4" />
+                    Edit Patient
+                  </button>
+                </>
+              )}
+            </div>
             {canManage && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onBookAppointment(patient.patientId)}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#173782] px-4 py-2 text-sm font-semibold text-white hover:bg-[#122b68]"
-                >
-                  <CalendarPlus className="h-4 w-4" />
-                  Book Appointment
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onEdit(patient)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <Edit2 className="h-4 w-4" />
-                  Edit Patient
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => onDeletePatient(patient)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Patient
+              </button>
             )}
           </div>
 
@@ -126,11 +216,13 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
               <p className="mt-1 text-sm font-semibold text-slate-900 tabular-nums">
                 {stats.lastVisit
                   ? `${formatDateFriendly(stats.lastVisit.date, todayStr)}`
-                  : 'None yet'}
+                  : 'Never visited'}
               </p>
-              {stats.lastVisit && (
-                <p className="text-xs text-slate-500">{stats.lastVisit.doctorName}</p>
-              )}
+              <p className="text-xs text-slate-500">
+                {stats.lastVisit
+                  ? `${formatDaysAgo(daysSinceLastVisit)} · ${stats.lastVisit.doctorName}`
+                  : 'No completed visits yet'}
+              </p>
             </div>
             <div>
               <p className="text-xs font-medium text-slate-500">Next Appointment</p>
@@ -163,10 +255,94 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
             </div>
           </div>
 
+          {/* Live Timestamped Patient Notes */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Patient Notes ({notesForPatient.length})
+              </h3>
+              <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 tabular-nums">
+                <Clock className="h-3.5 w-3.5 text-[#173782]" />
+                Live stamp: {formatDateTimeLive(liveClock, timeZone)}
+              </span>
+            </div>
+
+            <form onSubmit={handlePostNote} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+              <textarea
+                rows={2}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                placeholder="Write a note for this patient (saved with exact live date & time)..."
+                aria-label="New patient note"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#173782] focus:outline-none focus:ring-2 focus:ring-[#173782]/15"
+              />
+              {noteError && (
+                <p role="alert" className="text-xs font-medium text-red-600">
+                  {noteError}
+                </p>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">
+                  Automatically stamped with current clinic date &amp; time.
+                </span>
+                <button
+                  type="submit"
+                  disabled={postingNote || busy || !noteText.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#173782] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#122b68] disabled:opacity-50"
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  {postingNote ? 'Posting...' : 'Post Note'}
+                </button>
+              </div>
+            </form>
+
+            {notesForPatient.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-slate-200 px-4 py-4 text-center text-xs text-slate-500">
+                No profile notes posted yet. Use the box above to add a dated note anytime.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {notesForPatient.map((n) => (
+                  <li
+                    key={n.noteId}
+                    className="rounded-lg border border-slate-200 bg-white px-4 py-3 border-l-4"
+                    style={{ borderLeftColor: catTheme.hex }}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="text-sm text-slate-800 whitespace-pre-wrap break-words">
+                        {n.content}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteNote(patient.patientId, n.noteId)}
+                        title="Delete note"
+                        aria-label="Delete note"
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 tabular-nums">
+                      <span className="font-medium text-slate-700">
+                        {formatDateTimeLive(n.createdAt, timeZone)}
+                      </span>
+                      {n.authorName && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{n.authorName}</span>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
           {/* Complete Appointment History */}
           <div>
             <h3 className="text-sm font-semibold text-slate-900 mb-3">
-              Appointment History
+              Appointment History ({history.length})
             </h3>
             {history.length === 0 ? (
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
@@ -185,52 +361,75 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {history.map((a) => (
-                      <tr key={a.appointmentId} className="hover:bg-slate-50/70">
-                        <td className="px-3.5 py-2.5 tabular-nums whitespace-nowrap">
-                          <div className="font-medium text-slate-900">
-                            {formatDateFriendly(a.date, todayStr)}
-                          </div>
-                          <div className="text-xs text-slate-500">
-                            {formatTime12h(a.time)} · {a.durationMinutes} min
-                          </div>
-                        </td>
-                        <td className="px-3.5 py-2.5 text-slate-700">{a.doctorName}</td>
-                        <td className="px-3.5 py-2.5">
-                          <AppointmentStatusLabel status={a.status} />
-                          {a.originalAppointmentId && (
-                            <div className="text-xs text-slate-400 font-mono">
-                              from {a.originalAppointmentId}
+                    {history.map((a) => {
+                      const docTheme = getDoctorColor(a.doctorId || a.doctorName, doctors);
+                      return (
+                        <tr key={a.appointmentId} className="hover:bg-slate-50/70">
+                          <td
+                            className="px-3.5 py-2.5 tabular-nums whitespace-nowrap border-l-4"
+                            style={{ borderLeftColor: a.status === 'Missed' ? '#dc2626' : docTheme.hex }}
+                          >
+                            <div className="font-medium text-slate-900">
+                              {formatDateFriendly(a.date, todayStr)}
                             </div>
-                          )}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-xs text-slate-600 max-w-[180px] truncate">
-                          {a.notes || '—'}
-                        </td>
-                        <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2 text-xs font-medium">
-                            {a.status === 'Upcoming' && (
+                            <div className="text-xs text-slate-500">
+                              {formatTime12h(a.time)} · {a.durationMinutes} min
+                            </div>
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <DoctorLabel
+                              doctorId={a.doctorId}
+                              doctorName={a.doctorName}
+                              doctors={doctors}
+                            />
+                          </td>
+                          <td className="px-3.5 py-2.5">
+                            <AppointmentStatusLabel status={a.status} />
+                            {a.originalAppointmentId && (
+                              <div className="text-xs text-slate-400 font-mono">
+                                from {a.originalAppointmentId}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-xs text-slate-600 max-w-[200px]">
+                            {a.notes ? (
+                              <p className="line-clamp-2 whitespace-pre-wrap">{a.notes}</p>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2 text-xs font-medium">
+                              {a.status === 'Upcoming' && (
+                                <button
+                                  type="button"
+                                  onClick={() => onUpdateAppointmentStatus(a, 'Completed')}
+                                  className="text-emerald-700 hover:underline"
+                                >
+                                  Complete
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => onUpdateAppointmentStatus(a, 'Completed')}
-                                className="text-emerald-700 hover:underline"
+                                onClick={() => onEditAppointment(a)}
+                                className="text-slate-600 hover:text-[#173782] hover:underline"
                               >
-                                Complete
+                                {a.notes ? 'Edit Note' : 'Add Note'}
                               </button>
-                            )}
-                            {canManage && (a.status === 'Upcoming' || a.status === 'Missed') && (
-                              <button
-                                type="button"
-                                onClick={() => onRescheduleAppointment(a)}
-                                className="text-[#173782] hover:underline"
-                              >
-                                Reschedule
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                              {canManage && (a.status === 'Upcoming' || a.status === 'Missed') && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRescheduleAppointment(a)}
+                                  className="text-[#173782] hover:underline"
+                                >
+                                  Reschedule
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

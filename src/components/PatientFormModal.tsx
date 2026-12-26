@@ -11,6 +11,7 @@ interface PatientFormModalProps {
   onClose: () => void;
   onSubmit: (payload: {
     patientId?: string;
+    fileNumber?: string;
     patientName: string;
     category: PatientCategory;
     phone1: string;
@@ -30,6 +31,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
   onSubmit,
 }) => {
   const [patientId, setPatientId] = useState('');
+  const [fileNumber, setFileNumber] = useState('');
   const [patientName, setPatientName] = useState('');
   const [category, setCategory] = useState<PatientCategory>('General');
   const [phone1, setPhone1] = useState('');
@@ -44,6 +46,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
     setError(null);
     if (editingPatient) {
       setPatientId(editingPatient.patientId);
+      setFileNumber(editingPatient.fileNumber || '');
       setPatientName(editingPatient.patientName);
       setCategory(editingPatient.category);
       setPhone1(editingPatient.phone1);
@@ -53,6 +56,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
       setStatus(editingPatient.status);
     } else {
       setPatientId(suggestedId);
+      setFileNumber('');
       setPatientName('');
       setCategory('General');
       setPhone1('');
@@ -75,6 +79,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
     try {
       await onSubmit({
         patientId: editingPatient ? undefined : patientId.trim() || undefined,
+        fileNumber: fileNumber.trim(),
         patientName: patientName.trim(),
         category,
         phone1: phone1.trim(),
@@ -131,27 +136,42 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
                 className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 disabled:bg-slate-50 disabled:text-slate-500"
               />
               {!editingPatient && (
-                <p className="mt-1 text-xs text-slate-500">Auto-generated or enter an existing ID.</p>
+                <p className="mt-1 text-xs text-slate-500">Auto-generated unique ID.</p>
               )}
             </div>
 
             <div>
-              <label htmlFor="pf-status" className="block text-sm font-medium text-slate-700">
-                Status
+              <label htmlFor="pf-file-no" className="block text-sm font-medium text-slate-700">
+                File No. / Old ID <span className="text-slate-400 font-normal">(Optional)</span>
               </label>
-              <select
-                id="pf-status"
-                value={status}
-                onChange={(e) => setStatus(e.target.value as PatientStatus)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-              >
-                {PATIENT_STATUSES.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
+              <input
+                id="pf-file-no"
+                type="text"
+                value={fileNumber}
+                onChange={(e) => setFileNumber(e.target.value)}
+                placeholder="e.g. F-1042 or old file #"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900"
+              />
+              <p className="mt-1 text-xs text-slate-500">Keep your manual paper file number.</p>
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="pf-status" className="block text-sm font-medium text-slate-700">
+              Status
+            </label>
+            <select
+              id="pf-status"
+              value={status}
+              onChange={(e) => setStatus(e.target.value as PatientStatus)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              {PATIENT_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>

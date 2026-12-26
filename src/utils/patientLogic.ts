@@ -23,11 +23,22 @@ export const IMPORT_FIELD_ALIASES: Record<ImportFieldKey, string[]> = {
     'registration number',
     'registration no',
     'record id',
-    'file no',
-    'file number',
-    'chart no',
     'pat id',
     'mrn',
+  ],
+  fileNumber: [
+    'file no',
+    'file number',
+    'old id',
+    'old file no',
+    'old file number',
+    'manual id',
+    'manual file no',
+    'paper id',
+    'paper file no',
+    'chart no',
+    'chart number',
+    'secondary id',
   ],
   patientName: [
     'patient name',
@@ -109,6 +120,7 @@ function normalizeHeader(h: string): string {
 export function autoMapImportHeaders(headers: string[]): ImportColumnMapping {
   const mapping: ImportColumnMapping = {
     patientId: '',
+    fileNumber: '',
     patientName: '',
     category: '',
     phone1: '',
@@ -375,6 +387,7 @@ export function validateImportRows(params: {
     const warnings: string[] = [];
 
     const origId = mapping.patientId ? (r.raw[mapping.patientId] || '').trim() : '';
+    const fileNumber = mapping.fileNumber ? (r.raw[mapping.fileNumber] || '').trim() : '';
     const patientName = mapping.patientName ? (r.raw[mapping.patientName] || '').trim() : '';
     const rawCategory = mapping.category ? (r.raw[mapping.category] || '').trim() : '';
     const phone1 = mapping.phone1 ? normalizePhoneText(r.raw[mapping.phone1]) : '';
@@ -471,6 +484,7 @@ export function validateImportRows(params: {
       rowIndex: r.rowIndex,
       originalPatientId: origId,
       resolvedPatientId,
+      fileNumber,
       idWasGenerated,
       patientName,
       rawCategory,
@@ -563,6 +577,7 @@ export function matchesPatientSearch(patient: Patient, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (patient.patientId.toLowerCase().includes(q)) return true;
+  if (patient.fileNumber && patient.fileNumber.toLowerCase().includes(q)) return true;
   if (patient.patientName.toLowerCase().includes(q)) return true;
   const qDigits = q.replace(/\D/g, '');
   const phones = getAllPatientPhones(patient);
@@ -633,6 +648,7 @@ export function buildPatientsBackupCsv(patients: Patient[]): string {
     'Status',
     'Added Date',
     'Updated Date',
+    'File No. / Old ID',
   ];
   const lines = [headers.map(escapeCsvCell).join(',')];
   for (const p of patients) {
@@ -648,6 +664,7 @@ export function buildPatientsBackupCsv(patients: Patient[]): string {
         p.status,
         p.addedDate,
         p.updatedDate,
+        p.fileNumber || '',
       ]
         .map(escapeCsvCell)
         .join(',')

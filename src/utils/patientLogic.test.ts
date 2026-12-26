@@ -16,6 +16,7 @@ import type { Patient } from '../types';
 const sampleExisting: Patient[] = [
   {
     patientId: 'PAT-0001',
+    fileNumber: 'F-908',
     patientName: 'Ahmed Khan',
     category: 'Ortho',
     phone1: '03001234567',
@@ -66,6 +67,7 @@ test('normalizePhoneText preserves leading zeros and international prefixes', ()
 test('autoMapImportHeaders recognizes common spreadsheet column variations', () => {
   const mapping = autoMapImportHeaders([
     'Registration Number',
+    'Old File No',
     'Full Name',
     'Patient Type',
     'Mobile',
@@ -75,6 +77,7 @@ test('autoMapImportHeaders recognizes common spreadsheet column variations', () 
     'Patient Status',
   ]);
   assert.equal(mapping.patientId, 'Registration Number');
+  assert.equal(mapping.fileNumber, 'Old File No');
   assert.equal(mapping.patientName, 'Full Name');
   assert.equal(mapping.category, 'Patient Type');
   assert.equal(mapping.phone1, 'Mobile');
@@ -148,8 +151,9 @@ test('bulk import validation handles 150 patients, preserves IDs, flags duplicat
   assert.ok(errCsv.includes('Unknown category'));
 });
 
-test('matchesPatientSearch searches by ID, name, and any phone number', () => {
+test('matchesPatientSearch searches by ID, File No., name, and any phone number', () => {
   assert.equal(matchesPatientSearch(sampleExisting[0], 'PAT-0001'), true);
+  assert.equal(matchesPatientSearch(sampleExisting[0], 'F-908'), true);
   assert.equal(matchesPatientSearch(sampleExisting[0], 'ahmed'), true);
   assert.equal(matchesPatientSearch(sampleExisting[0], '03219876543'), true);
   assert.equal(matchesPatientSearch(sampleExisting[1], '04235761234'), true);

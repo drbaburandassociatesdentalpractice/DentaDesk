@@ -4,14 +4,17 @@ import {
   appointmentToRow,
   createCalendarEvent,
   createClinicSpreadsheet,
+  deleteCalendarEvent,
   doctorToRow,
   ensureClinicSchema,
+  ensurePatientNotesTab,
   findPrimaryClinicSpreadsheet,
   getSpreadsheetMetadata,
   GoogleApiError,
   listDriveSpreadsheets,
   listGoogleCalendars,
   notificationToRow,
+  patientNoteToRow,
   patientToRow,
   readAllClinicData,
   readSheetValues,
@@ -34,6 +37,7 @@ import type {
   NotificationRecord,
   Patient,
   PatientCategory,
+  PatientNote,
   PatientStatus,
   UserAccountStatus,
   UserRecord,
@@ -224,6 +228,7 @@ export const directWorkspaceApi = {
     spreadsheetId: string,
     payload: {
       patientId?: string;
+      fileNumber?: string;
       patientName: string;
       category: PatientCategory;
       phone1: string;
@@ -256,6 +261,7 @@ export const directWorkspaceApi = {
     const today = getLocalDateString(new Date(), data.settings.timeZone);
     const patient: Patient = {
       patientId,
+      fileNumber: String(payload.fileNumber || '').trim() || undefined,
       patientName,
       category,
       phone1: normalizePhoneText(payload.phone1),
@@ -292,6 +298,10 @@ export const directWorkspaceApi = {
 
     const updated: Patient = {
       ...existing,
+      fileNumber:
+        payload.fileNumber !== undefined
+          ? String(payload.fileNumber || '').trim() || undefined
+          : existing.fileNumber,
       patientName,
       category: payload.category ? validateCategory(payload.category) : existing.category,
       phone1: payload.phone1 !== undefined ? normalizePhoneText(payload.phone1) : existing.phone1,
@@ -307,14 +317,148 @@ export const directWorkspaceApi = {
 
     const updatedList = [...data.patients];
     updatedList[idx] = updated;
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'J', updatedList.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'K', updatedList.map(patientToRow));
     return { patient: updated };
+  },
+
+  async deletePatient(spreadsheetId: string, patientId: string, deleteAppointments = true) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception']);
+
+    const targetId = String(patientId || '').trim().toUpperCase();
+    const target = data.patients.find((p) => p.patientId.trim().toUpperCase() === targetId);
+    if (!target) throw new GoogleApiError(404, 'Patient not found.');
+
+    const remainingPatients = data.patients.filter(
+      (p) => p.patientId.trim().toUpperCase() !== targetId
+    );
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'K', remainingPatients.map(patientToRow));
+
+    let deletedAppointmentsCount = 0;
+    if (deleteAppointments) {
+      const toDeleteAppts = data.appointments.filter(
+        (a) => a.patientId.trim().toUpperCase() === targetId
+      );
+      deletedAppointmentsCount = toDeleteAppts.length;
+      if (toDeleteAppts.length > 0) {
+        const remainingAppts = data.appointments.filter(
+          (a) => a.patientId.trim().toUpperCase() !== targetId
+        );
+        await replaceTabRows(
+          token,
+          id,
+          SHEET_TABS.APPOINTMENTS,
+          'Q',
+          remainingAppts.map(appointmentToRow)
+        );
+        for (const appt of toDeleteAppts) {
+          if (appt.calendarEventId) {
+            await deleteCalendarEvent({
+              accessToken: token,
+              calendarId: data.settings.calendarId,
+              eventId: appt.calendarEventId,
+            }).catch(() => {});
+          }
+        }
+      }
+      const remainingNotifs = data.notifications.filter(
+        (n) => n.patientId.trim().toUpperCase() !== targetId
+      );
+      if (remainingNotifs.length !== data.notifications.length) {
+        await replaceTabRows(
+          token,
+          id,
+          SHEET_TABS.NOTIFICATIONS,
+          'O',
+          remainingNotifs.map(notificationToRow)
+        );
+      }
+    }
+
+    const remainingNotes = data.patientNotes.filter(
+      (n) => n.patientId.trim().toUpperCase() !== targetId
+    );
+    if (remainingNotes.length !== data.patientNotes.length) {
+      await ensurePatientNotesTab(token, id);
+      await replaceTabRows(
+        token,
+        id,
+        SHEET_TABS.PATIENT_NOTES,
+        'F',
+        remainingNotes.map(patientNoteToRow)
+      );
+    }
+
+    await appendLog(
+      token,
+      id,
+      'INFO',
+      'patientDelete',
+      `Deleted patient ${target.patientId} (${target.patientName}) and ${deletedAppointmentsCount} appointment(s).`
+    );
+
+    return { deletedPatientId: target.patientId, deletedAppointmentsCount };
+  },
+
+  async addPatientNote(spreadsheetId: string, patientId: string, content: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception', 'Doctor']);
+
+    const targetId = String(patientId || '').trim().toUpperCase();
+    const patient = data.patients.find((p) => p.patientId.trim().toUpperCase() === targetId);
+    if (!patient) throw new GoogleApiError(404, 'Patient not found.');
+
+    const trimmed = String(content || '').trim();
+    if (!trimmed) throw new GoogleApiError(400, 'Note text is required.');
+
+    await ensurePatientNotesTab(token, id);
+    const note: PatientNote = {
+      noteId: `NOTE-${Date.now()}-${Math.floor(Math.random() * 1000)
+        .toString()
+        .padStart(3, '0')}`,
+      patientId: patient.patientId,
+      content: trimmed,
+      createdAt: new Date().toISOString(),
+      authorEmail: user.email,
+      authorName: user.name || user.email.split('@')[0],
+    };
+    await appendRows(token, id, SHEET_TABS.PATIENT_NOTES, [patientNoteToRow(note)]);
+    return { note };
+  },
+
+  async deletePatientNote(spreadsheetId: string, noteId: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception', 'Doctor']);
+
+    const remaining = data.patientNotes.filter((n) => n.noteId !== noteId.trim());
+    if (remaining.length === data.patientNotes.length) {
+      throw new GoogleApiError(404, 'Note not found.');
+    }
+    await ensurePatientNotesTab(token, id);
+    await replaceTabRows(
+      token,
+      id,
+      SHEET_TABS.PATIENT_NOTES,
+      'F',
+      remaining.map(patientNoteToRow)
+    );
+    return { deletedNoteId: noteId };
   },
 
   async bulkImportPatients(
     spreadsheetId: string,
     records: Array<{
       patientId: string;
+      fileNumber?: string;
       patientName: string;
       category: PatientCategory;
       phone1: string;
@@ -365,6 +509,10 @@ export const directWorkspaceApi = {
           const prev = working[idx];
           working[idx] = {
             ...prev,
+            fileNumber:
+              rec.fileNumber !== undefined
+                ? String(rec.fileNumber || '').trim() || prev.fileNumber
+                : prev.fileNumber,
             patientName: name,
             category,
             phone1: normalizePhoneText(rec.phone1),
@@ -381,6 +529,7 @@ export const directWorkspaceApi = {
       } else {
         const newPatient: Patient = {
           patientId: pid,
+          fileNumber: String(rec.fileNumber || '').trim() || undefined,
           patientName: name,
           category,
           phone1: normalizePhoneText(rec.phone1),
@@ -399,7 +548,7 @@ export const directWorkspaceApi = {
     }
 
     if (updatedCount > 0) {
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'J', working.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'K', working.map(patientToRow));
     } else if (toAppend.length > 0) {
       await appendRows(token, id, SHEET_TABS.PATIENTS, toAppend.map(patientToRow));
     }
@@ -467,6 +616,31 @@ export const directWorkspaceApi = {
     updatedList[idx] = updated;
     await replaceTabRows(token, id, SHEET_TABS.DOCTORS, 'D', updatedList.map(doctorToRow));
     return { doctor: updated };
+  },
+
+  async deleteDoctor(spreadsheetId: string, doctorId: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator']);
+
+    const targetId = String(doctorId || '').trim().toUpperCase();
+    const target = data.doctors.find((d) => d.doctorId.trim().toUpperCase() === targetId);
+    if (!target) throw new GoogleApiError(404, 'Doctor not found.');
+
+    const remaining = data.doctors.filter(
+      (d) => d.doctorId.trim().toUpperCase() !== targetId
+    );
+    await replaceTabRows(token, id, SHEET_TABS.DOCTORS, 'D', remaining.map(doctorToRow));
+    await appendLog(
+      token,
+      id,
+      'INFO',
+      'doctorDelete',
+      `Deleted doctor ${target.doctorId} (${target.doctorName}).`
+    );
+    return { deletedDoctorId: target.doctorId };
   },
 
   async createAppointment(

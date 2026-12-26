@@ -36,6 +36,7 @@ interface BulkImportModalProps {
 
 const MAPPING_FIELDS: Array<{ key: ImportFieldKey; label: string; required?: boolean }> = [
   { key: 'patientId', label: 'Patient ID' },
+  { key: 'fileNumber', label: 'File No. / Old ID (Optional)' },
   { key: 'patientName', label: 'Patient Name', required: true },
   { key: 'category', label: 'Category (Ortho / General)', required: true },
   { key: 'phone1', label: 'Phone 1 (Primary)' },
@@ -60,6 +61,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
   const [rawRows, setRawRows] = useState<RawImportRow[]>([]);
   const [mapping, setMapping] = useState<ImportColumnMapping>({
     patientId: '',
+    fileNumber: '',
     patientName: '',
     category: '',
     phone1: '',
@@ -260,6 +262,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
       .filter((r) => r.errors.length === 0 && r.category !== null && (r.action === 'import' || r.action === 'update'))
       .map((r) => ({
         patientId: r.resolvedPatientId,
+        fileNumber: r.fileNumber || undefined,
         patientName: r.patientName,
         category: r.category as PatientCategory,
         phone1: r.phone1,

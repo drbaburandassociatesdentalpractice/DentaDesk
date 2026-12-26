@@ -8,6 +8,7 @@ import type {
   NotificationRecord,
   Patient,
   PatientCategory,
+  PatientNote,
   PatientStatus,
   UserAccountStatus,
   UserRecord,
@@ -172,6 +173,7 @@ export const clinicApi = {
     spreadsheetId: string,
     payload: {
       patientId?: string;
+      fileNumber?: string;
       patientName: string;
       category: PatientCategory;
       phone1: string;
@@ -202,10 +204,38 @@ export const clinicApi = {
     );
   },
 
+  deletePatient(spreadsheetId: string, patientId: string, deleteAppointments = true) {
+    return withFallback<{ deletedPatientId: string; deletedAppointmentsCount: number }>(
+      `/api/patients/${encodeURIComponent(patientId)}?deleteAppointments=${deleteAppointments ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+      spreadsheetId,
+      () => directWorkspaceApi.deletePatient(spreadsheetId, patientId, deleteAppointments)
+    );
+  },
+
+  addPatientNote(spreadsheetId: string, patientId: string, content: string) {
+    return withFallback<{ note: PatientNote }>(
+      `/api/patients/${encodeURIComponent(patientId)}/notes`,
+      { method: 'POST', body: JSON.stringify({ content }) },
+      spreadsheetId,
+      () => directWorkspaceApi.addPatientNote(spreadsheetId, patientId, content)
+    );
+  },
+
+  deletePatientNote(spreadsheetId: string, patientId: string, noteId: string) {
+    return withFallback<{ deletedNoteId: string }>(
+      `/api/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}`,
+      { method: 'DELETE' },
+      spreadsheetId,
+      () => directWorkspaceApi.deletePatientNote(spreadsheetId, noteId)
+    );
+  },
+
   bulkImportPatients(
     spreadsheetId: string,
     records: Array<{
       patientId: string;
+      fileNumber?: string;
       patientName: string;
       category: PatientCategory;
       phone1: string;
@@ -248,6 +278,15 @@ export const clinicApi = {
       { method: 'PUT', body: JSON.stringify(payload) },
       spreadsheetId,
       () => directWorkspaceApi.updateDoctor(spreadsheetId, doctorId, payload)
+    );
+  },
+
+  deleteDoctor(spreadsheetId: string, doctorId: string) {
+    return withFallback<{ deletedDoctorId: string }>(
+      `/api/doctors/${encodeURIComponent(doctorId)}`,
+      { method: 'DELETE' },
+      spreadsheetId,
+      () => directWorkspaceApi.deleteDoctor(spreadsheetId, doctorId)
     );
   },
 

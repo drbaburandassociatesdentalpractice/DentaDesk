@@ -391,3 +391,102 @@ export function getWeekDates(anchorDateStr: string): string[] {
     new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10)
   );
 }
+
+export const VISIT_INACTIVITY_THRESHOLDS: Record<
+  Exclude<import('../types').VisitInactivityFilter, 'all' | 'never'>,
+  number
+> = {
+  day: 1,
+  week: 7,
+  month: 30,
+  quarter: 90,
+  year: 365,
+};
+
+/**
+ * Computes how many calendar days have passed since a patient's most recent
+ * Completed appointment (relative to todayStr in YYYY-MM-DD format).
+ * Returns null if the patient has never completed a visit.
+ */
+export function getDaysSinceLastVisit(
+  appointments: Appointment[],
+  patientId: string,
+  todayStr: string
+): number | null {
+  const target = patientId.trim().toUpperCase();
+  let latestDate = '';
+  for (const a of appointments) {
+    if (a.status !== 'Completed') continue;
+    if (a.patientId.trim().toUpperCase() !== target) continue;
+    if (a.date && a.date > latestDate) {
+      latestDate = a.date;
+    }
+  }
+  if (!latestDate) return null;
+  const [ly, lm, ld] = latestDate.split('-').map(Number);
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const lastMs = Date.UTC(ly, (lm || 1) - 1, ld || 1);
+  const todayMs = Date.UTC(ty, (tm || 1) - 1, td || 1);
+  return Math.max(0, Math.floor((todayMs - lastMs) / 86400000));
+}
+
+export function getLastCompletedVisitDate(
+  appointments: Appointment[],
+  patientId: string
+): string | null {
+  const target = patientId.trim().toUpperCase();
+  let latestDate = '';
+  for (const a of appointments) {
+    if (a.status !== 'Completed') continue;
+    if (a.patientId.trim().toUpperCase() !== target) continue;
+    if (a.date && a.date > latestDate) latestDate = a.date;
+  }
+  return latestDate || null;
+}
+
+/**
+ * Matches a patient against the "last visited more than..." follow-up filter.
+ * Note: For day/week/month/quarter/year, patients who have NEVER visited
+ * are also included because they require follow-up too. Use 'never' to
+ * strictly isolate patients with zero completed visits.
+ */
+export function matchesVisitInactivityFilter(
+  daysSinceLastVisit: number | null,
+  filter: import('../types').VisitInactivityFilter
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'never') return daysSinceLastVisit === null;
+  const minDays = VISIT_INACTIVITY_THRESHOLDS[filter];
+  if (daysSinceLastVisit === null) return true;
+  return daysSinceLastVisit >= minDays;
+}
+
+export function formatDaysAgo(days: number | null): string {
+  if (days === null) return 'Never visited';
+  if (days === 0) return 'Today';
+  if (days === 1) return '1 day ago';
+  if (days < 30) return `${days} days ago`;
+  const months = Math.floor(days / 30);
+  if (days < 365) {
+    return months === 1 ? '1 month ago' : `${months} months ago`;
+  }
+  const years = Math.floor(days / 365);
+  return years === 1 ? '1 year ago' : `${years} years ago`;
+}
+
+export function formatDateTimeLive(isoString: string, timeZone?: string): string {
+  const dt = new Date(isoString);
+  if (Number.isNaN(dt.getTime())) return isoString;
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: timeZone || undefined,
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(dt);
+  } catch {
+    return dt.toLocaleString();
+  }
+}

@@ -307,15 +307,15 @@ export const AppointmentFormModal: React.FC<AppointmentFormModalProps> = ({
 
           <div>
             <label htmlFor="af-notes" className="block text-sm font-medium text-slate-700">
-              Short Note (Optional)
+              Appointment Note (Optional)
             </label>
-            <input
+            <textarea
               id="af-notes"
-              type="text"
+              rows={3}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Optional scheduling note"
-              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              placeholder="Write a specific note for this appointment..."
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#173782] focus:outline-none focus:ring-2 focus:ring-[#173782]/15"
             />
           </div>
 

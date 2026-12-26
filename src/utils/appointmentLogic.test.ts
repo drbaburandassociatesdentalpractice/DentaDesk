@@ -4,10 +4,14 @@ import {
   buildCalendarEventTitle,
   computePatientStats,
   detectPendingAlerts,
+  formatDaysAgo,
   generateNextAppointmentId,
+  getDaysSinceLastVisit,
   isAppointmentMissed,
+  matchesVisitInactivityFilter,
   zonedDateTimeToUtcMs,
 } from './appointmentLogic';
+import { getCategoryColor, getDoctorColor } from './colorUtils';
 import type { Appointment, Patient } from '../types';
 
 const tz = 'Asia/Karachi';
@@ -139,4 +143,52 @@ test('computePatientStats accurately computes Last Visit, Next Appointment, Tota
   assert.equal(stats.nextAppointment?.appointmentId, 'APT-0004');
   assert.equal(stats.totalAppointments, 6);
   assert.equal(stats.missedAppointments, 1);
+});
+
+test('visit inactivity filter supports never, day, week, month, quarter, and year', () => {
+  const appts = [
+    makeAppt({ appointmentId: 'APT-1', patientId: 'PAT-A', date: '2026-12-25', status: 'Completed' }), // 1 day ago
+    makeAppt({ appointmentId: 'APT-2', patientId: 'PAT-B', date: '2026-12-19', status: 'Completed' }), // 7 days ago
+    makeAppt({ appointmentId: 'APT-3', patientId: 'PAT-C', date: '2026-11-26', status: 'Completed' }), // 30 days ago
+    makeAppt({ appointmentId: 'APT-4', patientId: 'PAT-D', date: '2026-09-27', status: 'Completed' }), // 90 days ago
+    makeAppt({ appointmentId: 'APT-5', patientId: 'PAT-E', date: '2025-12-26', status: 'Completed' }), // 365 days ago
+    makeAppt({ appointmentId: 'APT-6', patientId: 'PAT-F', date: '2026-12-20', status: 'Missed' }), // never completed
+  ];
+  const today = '2026-12-26';
+
+  assert.equal(getDaysSinceLastVisit(appts, 'PAT-A', today), 1);
+  assert.equal(getDaysSinceLastVisit(appts, 'PAT-B', today), 7);
+  assert.equal(getDaysSinceLastVisit(appts, 'PAT-C', today), 30);
+  assert.equal(getDaysSinceLastVisit(appts, 'PAT-D', today), 90);
+  assert.equal(getDaysSinceLastVisit(appts, 'PAT-E', today), 365);
+  assert.equal(getDaysSinceLastVisit(appts, 'PAT-F', today), null);
+
+  assert.equal(matchesVisitInactivityFilter(null, 'never'), true);
+  assert.equal(matchesVisitInactivityFilter(1, 'never'), false);
+  assert.equal(matchesVisitInactivityFilter(1, 'day'), true);
+  assert.equal(matchesVisitInactivityFilter(1, 'week'), false);
+  assert.equal(matchesVisitInactivityFilter(7, 'week'), true);
+  assert.equal(matchesVisitInactivityFilter(29, 'month'), false);
+  assert.equal(matchesVisitInactivityFilter(30, 'month'), true);
+  assert.equal(matchesVisitInactivityFilter(null, 'month'), true);
+  assert.equal(matchesVisitInactivityFilter(89, 'quarter'), false);
+  assert.equal(matchesVisitInactivityFilter(90, 'quarter'), true);
+  assert.equal(matchesVisitInactivityFilter(364, 'year'), false);
+  assert.equal(matchesVisitInactivityFilter(365, 'year'), true);
+
+  assert.equal(formatDaysAgo(null), 'Never visited');
+  assert.equal(formatDaysAgo(0), 'Today');
+  assert.equal(formatDaysAgo(1), '1 day ago');
+  assert.equal(formatDaysAgo(45), '1 month ago');
+  assert.equal(formatDaysAgo(740), '2 years ago');
+});
+
+test('doctor and category color helpers assign distinct colors consistently', () => {
+  const doctors = [
+    { doctorId: 'DOC-001', doctorName: 'Dr. Babur', status: 'Active' as const, addedDate: '2026-01-01' },
+    { doctorId: 'DOC-002', doctorName: 'Dr. Sana', status: 'Active' as const, addedDate: '2026-01-02' },
+  ];
+  assert.notEqual(getDoctorColor('DOC-001', doctors).hex, getDoctorColor('DOC-002', doctors).hex);
+  assert.equal(getDoctorColor('DOC-001', doctors).hex, getDoctorColor('Dr. Babur', doctors).hex);
+  assert.notEqual(getCategoryColor('Ortho').hex, getCategoryColor('General').hex);
 });

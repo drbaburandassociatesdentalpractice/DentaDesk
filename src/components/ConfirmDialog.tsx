@@ -10,6 +10,9 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   variant?: 'primary' | 'danger';
   busy?: boolean;
+  checkboxLabel?: string;
+  checkboxChecked?: boolean;
+  onCheckboxChange?: (checked: boolean) => void;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -23,6 +26,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   cancelLabel = 'Cancel',
   variant = 'primary',
   busy = false,
+  checkboxLabel,
+  checkboxChecked = false,
+  onCheckboxChange,
   onConfirm,
   onCancel,
 }) => {
@@ -71,7 +77,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
         </div>
 
         {details && details.length > 0 && (
-          <div className="px-6 py-3">
+          <div className="px-6 pt-3">
             <ul className="space-y-1 rounded-lg bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 border border-slate-200/80">
               {details.map((line, i) => (
                 <li key={i} className="tabular-nums">
@@ -80,6 +86,18 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               ))}
             </ul>
           </div>
+        )}
+
+        {checkboxLabel && onCheckboxChange && (
+          <label className="mx-6 mt-3 flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={checkboxChecked}
+              onChange={(e) => onCheckboxChange(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 focus:ring-red-500"
+            />
+            <span>{checkboxLabel}</span>
+          </label>
         )}
 
         <div className="flex items-center justify-end gap-3 px-6 py-4">

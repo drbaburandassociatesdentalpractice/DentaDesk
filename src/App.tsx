@@ -26,6 +26,7 @@ import type {
   PatientStatus,
   UserRecord,
   UserRole,
+  VisitInactivityFilter,
 } from './types';
 import {
   clearAccessToken,
@@ -44,11 +45,12 @@ import { LiveAlertPopup } from './components/LiveAlertPopup';
 import { PatientFormModal } from './components/PatientFormModal';
 import { BulkImportModal } from './components/BulkImportModal';
 import { AppointmentFormModal } from './components/AppointmentFormModal';
+import { AppointmentShareModal } from './components/AppointmentShareModal';
 import { PatientProfileModal } from './components/PatientProfileModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { DashboardPage } from './pages/DashboardPage';
 import { PatientsPage } from './pages/PatientsPage';
-import { AppointmentsPage } from './pages/AppointmentsPage';
+import { AppointmentsPage, type AppointmentsViewTab } from './pages/AppointmentsPage';
 import { DoctorsPage } from './pages/DoctorsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -78,7 +80,9 @@ interface ConfirmState {
   details?: string[];
   confirmLabel: string;
   variant: 'primary' | 'danger';
-  onConfirm: () => Promise<void>;
+  checkboxLabel?: string;
+  checkboxDefault?: boolean;
+  onConfirm: (checkboxChecked: boolean) => Promise<void>;
 }
 
 export default function App() {
@@ -122,7 +126,24 @@ export default function App() {
   const [apptInitialPatientId, setApptInitialPatientId] = useState<string | undefined>(undefined);
   const [targetAppointment, setTargetAppointment] = useState<Appointment | null>(null);
 
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareInitialDate, setShareInitialDate] = useState('');
+  const [shareInitialDoctorId, setShareInitialDoctorId] = useState('All');
+
+  // Navigation filter handoffs from Dashboard stats
+  const [patientNavFilter, setPatientNavFilter] = useState<{
+    category: 'All' | PatientCategory;
+    status: 'All' | PatientStatus;
+    inactivity: VisitInactivityFilter;
+    nonce: number;
+  }>({ category: 'All', status: 'All', inactivity: 'all', nonce: 0 });
+  const [appointmentsNavTab, setAppointmentsNavTab] = useState<{
+    tab: AppointmentsViewTab;
+    nonce: number;
+  }>({ tab: 'today', nonce: 0 });
+
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [confirmChecked, setConfirmChecked] = useState(true);
   const browserNotifiedRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((kind: 'success' | 'warn' | 'error', text: string) => {
@@ -418,6 +439,7 @@ export default function App() {
   // Patient handlers
   const handleSavePatient = async (payload: {
     patientId?: string;
+    fileNumber?: string;
     patientName: string;
     category: PatientCategory;
     phone1: string;
@@ -485,6 +507,92 @@ export default function App() {
         showToast('success', `${patient.patientName} is now ${nextStatus}.`);
       },
     });
+  };
+
+  const handleRequestDeletePatient = (patient: Patient) => {
+    const apptCount = (clinicData?.appointments || []).filter(
+      (a) => a.patientId.trim().toUpperCase() === patient.patientId.trim().toUpperCase()
+    ).length;
+    setConfirmChecked(true);
+    setConfirmState({
+      title: `Delete ${patient.patientName} permanently?`,
+      description:
+        'This permanently removes the patient record from Google Sheets. This action cannot be undone.',
+      details: [
+        `Patient ID: ${patient.patientId}${patient.fileNumber ? ` · File #${patient.fileNumber}` : ''}`,
+        `Category: ${patient.category}`,
+        `Appointments linked: ${apptCount}`,
+      ],
+      confirmLabel: 'Delete Patient',
+      variant: 'danger',
+      checkboxLabel:
+        apptCount > 0
+          ? `Also permanently delete this patient's ${apptCount} appointment(s), linked reminders, and Google Calendar events`
+          : 'Also delete any linked reminders and notes',
+      checkboxDefault: true,
+      onConfirm: async (deleteAppointments) => {
+        if (!spreadsheetId) return;
+        const res = await clinicApi.deletePatient(
+          spreadsheetId,
+          patient.patientId,
+          deleteAppointments
+        );
+        const upper = patient.patientId.trim().toUpperCase();
+        setClinicData((prev) =>
+          prev
+            ? {
+                ...prev,
+                patients: prev.patients.filter((p) => p.patientId.trim().toUpperCase() !== upper),
+                appointments: deleteAppointments
+                  ? prev.appointments.filter((a) => a.patientId.trim().toUpperCase() !== upper)
+                  : prev.appointments,
+                notifications: deleteAppointments
+                  ? prev.notifications.filter((n) => n.patientId.trim().toUpperCase() !== upper)
+                  : prev.notifications,
+                patientNotes: (prev.patientNotes || []).filter(
+                  (n) => n.patientId.trim().toUpperCase() !== upper
+                ),
+              }
+            : prev
+        );
+        if (profilePatientId?.trim().toUpperCase() === upper) {
+          setProfilePatientId(null);
+        }
+        showToast(
+          'success',
+          deleteAppointments && res.deletedAppointmentsCount > 0
+            ? `Deleted ${patient.patientName} and ${res.deletedAppointmentsCount} appointment(s).`
+            : `Deleted ${patient.patientName}.`
+        );
+      },
+    });
+  };
+
+  const handleAddPatientNote = async (patientId: string, content: string) => {
+    if (!spreadsheetId) return;
+    const res = await clinicApi.addPatientNote(spreadsheetId, patientId, content);
+    setClinicData((prev) =>
+      prev ? { ...prev, patientNotes: [res.note, ...(prev.patientNotes || [])] } : prev
+    );
+    showToast('success', 'Note posted with live timestamp.');
+  };
+
+  const handleDeletePatientNote = async (patientId: string, noteId: string) => {
+    if (!spreadsheetId) return;
+    try {
+      await clinicApi.deletePatientNote(spreadsheetId, patientId, noteId);
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              patientNotes: (prev.patientNotes || []).filter((n) => n.noteId !== noteId),
+            }
+          : prev
+      );
+      showToast('success', 'Note deleted.');
+    } catch (err) {
+      handleApiError(err, 'Failed to delete note.');
+    }
   };
 
   // Appointment handlers
@@ -774,6 +882,28 @@ export default function App() {
       variant: nextStatus === 'Inactive' ? 'danger' : 'primary',
       onConfirm: async () => {
         await handleUpdateDoctor(doctor.doctorId, { status: nextStatus });
+      },
+    });
+  };
+
+  const handleRequestDeleteDoctor = (doctor: Doctor) => {
+    const apptCount = (clinicData?.appointments || []).filter(
+      (a) => a.doctorId === doctor.doctorId
+    ).length;
+    setConfirmState({
+      title: `Delete ${doctor.doctorName} permanently?`,
+      description:
+        'This removes the doctor from your Doctors sheet permanently. Existing past appointments will keep the doctor name text intact for your history.',
+      details: [`Doctor ID: ${doctor.doctorId}`, `Linked appointments: ${apptCount}`],
+      confirmLabel: 'Delete Doctor',
+      variant: 'danger',
+      onConfirm: async () => {
+        if (!spreadsheetId) return;
+        await clinicApi.deleteDoctor(spreadsheetId, doctor.doctorId);
+        setClinicData((prev) =>
+          prev ? { ...prev, doctors: prev.doctors.filter((d) => d.doctorId !== doctor.doctorId) } : prev
+        );
+        showToast('success', `Deleted ${doctor.doctorName}.`);
       },
     });
   };
@@ -1141,6 +1271,7 @@ export default function App() {
             <DashboardPage
               patients={clinicData.patients}
               appointments={clinicData.appointments}
+              doctors={clinicData.doctors}
               notifications={clinicData.notifications}
               timeZone={clinicData.settings.timeZone}
               userRole={clinicData.currentUserRole}
@@ -1163,13 +1294,37 @@ export default function App() {
                 setApptModalOpen(true);
               }}
               onOpenNotifications={() => setRoute('notifications')}
+              onShareToday={() => {
+                setShareInitialDate(todayDateStr);
+                setShareInitialDoctorId('All');
+                setShareModalOpen(true);
+              }}
+              onOpenPatientsFilter={(opts) => {
+                setPatientNavFilter({
+                  category: opts.category ?? 'All',
+                  status: opts.status ?? 'All',
+                  inactivity: opts.inactivity ?? 'all',
+                  nonce: Date.now(),
+                });
+                setRoute('patients');
+              }}
+              onOpenAppointmentsTab={(tab) => {
+                setAppointmentsNavTab({ tab, nonce: Date.now() });
+                setRoute('appointments');
+              }}
             />
           )}
 
           {route === 'patients' && (
             <PatientsPage
               patients={clinicData.patients}
+              appointments={clinicData.appointments}
+              timeZone={clinicData.settings.timeZone}
               userRole={clinicData.currentUserRole}
+              initialCategory={patientNavFilter.category}
+              initialStatus={patientNavFilter.status}
+              initialInactivity={patientNavFilter.inactivity}
+              filterNonce={patientNavFilter.nonce}
               onAddPatient={() => {
                 setEditingPatient(null);
                 setPatientModalOpen(true);
@@ -1181,6 +1336,7 @@ export default function App() {
               }}
               onViewPatient={(pid) => setProfilePatientId(pid)}
               onToggleStatus={handleRequestTogglePatientStatus}
+              onDeletePatient={handleRequestDeletePatient}
             />
           )}
 
@@ -1192,7 +1348,14 @@ export default function App() {
               timeZone={clinicData.settings.timeZone}
               userRole={clinicData.currentUserRole}
               syncingCalendar={syncingCalendar}
+              initialTab={appointmentsNavTab.tab}
+              tabNonce={appointmentsNavTab.nonce}
               onSyncCalendar={handleSyncCalendar}
+              onShareSchedule={(date, doctorId) => {
+                setShareInitialDate(date);
+                setShareInitialDoctorId(doctorId);
+                setShareModalOpen(true);
+              }}
               onSchedule={() => {
                 setTargetAppointment(null);
                 setApptInitialPatientId(undefined);
@@ -1224,6 +1387,7 @@ export default function App() {
               onAddDoctor={handleAddDoctor}
               onUpdateDoctor={handleUpdateDoctor}
               onRequestToggleStatus={handleRequestToggleDoctorStatus}
+              onRequestDeleteDoctor={handleRequestDeleteDoctor}
             />
           )}
 
@@ -1325,19 +1489,29 @@ export default function App() {
       <PatientProfileModal
         patient={profilePatient}
         appointments={clinicData.appointments}
+        doctors={clinicData.doctors}
+        patientNotes={clinicData.patientNotes || []}
         timeZone={clinicData.settings.timeZone}
         userRole={clinicData.currentUserRole}
+        busy={actionBusy}
         onClose={() => setProfilePatientId(null)}
         onEdit={(p) => {
           setProfilePatientId(null);
           setEditingPatient(p);
           setPatientModalOpen(true);
         }}
+        onDeletePatient={handleRequestDeletePatient}
         onBookAppointment={(pid) => {
           setProfilePatientId(null);
           setTargetAppointment(null);
           setApptInitialPatientId(pid);
           setApptModalMode('create');
+          setApptModalOpen(true);
+        }}
+        onEditAppointment={(appt) => {
+          setProfilePatientId(null);
+          setTargetAppointment(appt);
+          setApptModalMode('edit');
           setApptModalOpen(true);
         }}
         onUpdateAppointmentStatus={handleUpdateAppointmentStatus}
@@ -1347,6 +1521,20 @@ export default function App() {
           setApptModalMode('reschedule');
           setApptModalOpen(true);
         }}
+        onAddNote={handleAddPatientNote}
+        onDeleteNote={handleDeletePatientNote}
+      />
+
+      <AppointmentShareModal
+        open={shareModalOpen}
+        clinicName={clinicData.settings.clinicName}
+        initialDate={shareInitialDate || todayDateStr}
+        todayStr={todayDateStr}
+        initialDoctorId={shareInitialDoctorId}
+        doctors={clinicData.doctors}
+        appointments={clinicData.appointments}
+        patients={clinicData.patients}
+        onClose={() => setShareModalOpen(false)}
       />
 
       <ConfirmDialog
@@ -1357,12 +1545,15 @@ export default function App() {
         confirmLabel={confirmState?.confirmLabel}
         variant={confirmState?.variant}
         busy={actionBusy}
+        checkboxLabel={confirmState?.checkboxLabel}
+        checkboxChecked={confirmChecked}
+        onCheckboxChange={confirmState?.checkboxLabel ? setConfirmChecked : undefined}
         onCancel={() => setConfirmState(null)}
         onConfirm={async () => {
           if (!confirmState) return;
           setActionBusy(true);
           try {
-            await confirmState.onConfirm();
+            await confirmState.onConfirm(confirmChecked);
             setConfirmState(null);
           } catch (err) {
             handleApiError(err, 'Operation failed.');
