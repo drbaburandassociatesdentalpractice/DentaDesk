@@ -193,12 +193,32 @@ export default function App() {
       setNeedsAuth(false);
       await bootstrapWorkspace();
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
       const msg = err instanceof Error ? err.message : '';
-      setAuthNotice(
-        msg.includes('popup')
-          ? 'Sign-in pop-up was closed or blocked. Please allow pop-ups and try again.'
-          : 'Could not complete Google sign-in. Please try again.'
-      );
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        setAuthNotice(
+          `This domain ("${host}") is not authorized for Google Sign-In. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthNotice('Sign-in pop-up was blocked by the browser. Please allow pop-ups for this site and try again.');
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthNotice('Sign-in pop-up was closed before finishing. Please try again.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthNotice('Network error during Google sign-in. Check your internet connection and try again.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthNotice('Google Sign-In is not enabled for this Firebase project.');
+      } else {
+        setAuthNotice(
+          code || msg
+            ? `Could not complete Google sign-in (${code || msg}).`
+            : 'Could not complete Google sign-in. Please try again.'
+        );
+      }
     } finally {
       setIsSigningIn(false);
     }
