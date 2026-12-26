@@ -1,0 +1,6 @@
+{
+  "name": "DentaDesk",
+  "description": "Simple Patient and Appointment Management System powered by Google Sheets and Google Calendar.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

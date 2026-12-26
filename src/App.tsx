@@ -1,0 +1,1275 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Bell,
+  CalendarDays,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  RefreshCw,
+  Settings,
+  Stethoscope,
+  Users,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import type {
+  Appointment,
+  AppSettings,
+  ClinicDataBundle,
+  Doctor,
+  DoctorStatus,
+  NotificationRecord,
+  PageRoute,
+  Patient,
+  PatientCategory,
+  PatientStatus,
+  UserRecord,
+  UserRole,
+} from './types';
+import {
+  clearAccessToken,
+  googleSignIn,
+  initAuth,
+  logout,
+} from './services/auth';
+import { ApiError, clinicApi, type CalendarOption } from './services/api';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { generateNextPatientId } from './utils/patientLogic';
+import { getLocalDateString } from './utils/appointmentLogic';
+import { SignedOutScreen } from './components/SignedOutScreen';
+import { SpreadsheetSetupScreen } from './components/SpreadsheetSetupScreen';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { LiveAlertPopup } from './components/LiveAlertPopup';
+import { PatientFormModal } from './components/PatientFormModal';
+import { BulkImportModal } from './components/BulkImportModal';
+import { AppointmentFormModal } from './components/AppointmentFormModal';
+import { PatientProfileModal } from './components/PatientProfileModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { DashboardPage } from './pages/DashboardPage';
+import { PatientsPage } from './pages/PatientsPage';
+import { AppointmentsPage } from './pages/AppointmentsPage';
+import { DoctorsPage } from './pages/DoctorsPage';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+const LAST_SPREADSHEET_KEY = 'dentadesk_last_spreadsheet_id';
+
+interface ConfirmState {
+  title: string;
+  description: string;
+  details?: string[];
+  confirmLabel: string;
+  variant: 'primary' | 'danger';
+  onConfirm: () => Promise<void>;
+}
+
+export default function App() {
+  const isOnline = useOnlineStatus();
+
+  // Auth state
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const [needsAuth, setNeedsAuth] = useState(true);
+  const [user, setUser] = useState<User | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  // Workspace / Sheets state
+  const [bootstrapping, setBootstrapping] = useState(false);
+  const [spreadsheetId, setSpreadsheetId] = useState<string | null>(null);
+  const [needsSpreadsheetSetup, setNeedsSpreadsheetSetup] = useState(false);
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [calendars, setCalendars] = useState<CalendarOption[]>([]);
+  const [clinicData, setClinicData] = useState<ClinicDataBundle | null>(null);
+  const [loadingData, setLoadingData] = useState(false);
+
+  // Navigation & UI state
+  const [route, setRoute] = useState<PageRoute>('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [toast, setToast] = useState<{ kind: 'success' | 'warn' | 'error'; text: string } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [syncingCalendar, setSyncingCalendar] = useState(false);
+  const [checkingAlerts, setCheckingAlerts] = useState(false);
+  const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
+
+  // Modals
+  const [patientModalOpen, setPatientModalOpen] = useState(false);
+  const [editingPatient, setEditingPatient] = useState<Patient | null>(null);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
+  const [profilePatientId, setProfilePatientId] = useState<string | null>(null);
+
+  const [apptModalOpen, setApptModalOpen] = useState(false);
+  const [apptModalMode, setApptModalMode] = useState<'create' | 'edit' | 'reschedule'>('create');
+  const [apptInitialPatientId, setApptInitialPatientId] = useState<string | undefined>(undefined);
+  const [targetAppointment, setTargetAppointment] = useState<Appointment | null>(null);
+
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const browserNotifiedRef = useRef<Set<string>>(new Set());
+
+  const showToast = useCallback((kind: 'success' | 'warn' | 'error', text: string) => {
+    setToast({ kind, text });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 5000);
+  }, []);
+
+  const handleApiError = useCallback(
+    (err: unknown, fallback: string) => {
+      if (err instanceof ApiError && err.status === 401) {
+        clearAccessToken();
+        setNeedsAuth(true);
+        setAuthNotice('Your Google session expired. Please sign in again to continue.');
+        return;
+      }
+      const message = err instanceof Error ? err.message : fallback;
+      showToast('error', message);
+    },
+    [showToast]
+  );
+
+  // Bootstrap connected spreadsheet after sign-in
+  const bootstrapWorkspace = useCallback(async () => {
+    setBootstrapping(true);
+    setSetupError(null);
+    try {
+      const rememberedId = localStorage.getItem(LAST_SPREADSHEET_KEY) || undefined;
+      const boot = await clinicApi.bootstrap(rememberedId);
+      setCalendars(boot.calendars || []);
+
+      if (!boot.spreadsheet) {
+        setNeedsSpreadsheetSetup(true);
+        setSpreadsheetId(null);
+        setClinicData(null);
+        return;
+      }
+
+      localStorage.setItem(LAST_SPREADSHEET_KEY, boot.spreadsheet.id);
+      setSpreadsheetId(boot.spreadsheet.id);
+      setNeedsSpreadsheetSetup(false);
+      setLoadingData(true);
+      const data = await clinicApi.fetchAllData(boot.spreadsheet.id);
+      setClinicData(data);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearAccessToken();
+        setNeedsAuth(true);
+        setAuthNotice('Please sign in with Google to reconnect your clinic database.');
+      } else {
+        setSetupError(err instanceof Error ? err.message : 'Unable to connect to Google Workspace.');
+        setNeedsSpreadsheetSetup(true);
+      }
+    } finally {
+      setBootstrapping(false);
+      setLoadingData(false);
+    }
+  }, []);
+
+  // Auth listener
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (signedInUser) => {
+        setUser(signedInUser);
+        setNeedsAuth(false);
+        setIsCheckingAuth(false);
+        void bootstrapWorkspace();
+      },
+      () => {
+        setUser(null);
+        setNeedsAuth(true);
+        setIsCheckingAuth(false);
+        setClinicData(null);
+      }
+    );
+    return unsubscribe;
+  }, [bootstrapWorkspace]);
+
+  const handleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const res = await googleSignIn();
+      setUser(res.user);
+      setNeedsAuth(false);
+      await bootstrapWorkspace();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setAuthNotice(
+        msg.includes('popup')
+          ? 'Sign-in pop-up was closed or blocked. Please allow pop-ups and try again.'
+          : 'Could not complete Google sign-in. Please try again.'
+      );
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    setUser(null);
+    setNeedsAuth(true);
+    setClinicData(null);
+    setSpreadsheetId(null);
+    setNeedsSpreadsheetSetup(false);
+  };
+
+  const handleCreateSpreadsheet = async (timeZone: string) => {
+    setSetupBusy(true);
+    setSetupError(null);
+    try {
+      const data = await clinicApi.initSpreadsheet({ timeZone });
+      localStorage.setItem(LAST_SPREADSHEET_KEY, data.settings.spreadsheetId);
+      setSpreadsheetId(data.settings.spreadsheetId);
+      setClinicData(data);
+      setNeedsSpreadsheetSetup(false);
+      showToast('success', 'Created PATIENT MANAGEMENT SYSTEM spreadsheet in Google Drive.');
+    } catch (err) {
+      setSetupError(err instanceof Error ? err.message : 'Failed to create spreadsheet.');
+    } finally {
+      setSetupBusy(false);
+    }
+  };
+
+  const handleConnectExistingSpreadsheet = async (id: string, timeZone: string) => {
+    setSetupBusy(true);
+    setSetupError(null);
+    try {
+      const data = await clinicApi.initSpreadsheet({ spreadsheetId: id, timeZone });
+      localStorage.setItem(LAST_SPREADSHEET_KEY, data.settings.spreadsheetId);
+      setSpreadsheetId(data.settings.spreadsheetId);
+      setClinicData(data);
+      setNeedsSpreadsheetSetup(false);
+      showToast('success', `Connected to ${data.settings.spreadsheetName}.`);
+    } catch (err) {
+      setSetupError(err instanceof Error ? err.message : 'Failed to connect spreadsheet.');
+    } finally {
+      setSetupBusy(false);
+    }
+  };
+
+  const refreshData = useCallback(async () => {
+    if (!spreadsheetId || !isOnline) return;
+    setLoadingData(true);
+    try {
+      const data = await clinicApi.fetchAllData(spreadsheetId);
+      setClinicData(data);
+    } catch (err) {
+      handleApiError(err, 'Failed to sync with Google Sheets.');
+    } finally {
+      setLoadingData(false);
+    }
+  }, [spreadsheetId, isOnline, handleApiError]);
+
+  const fireBrowserNotifications = useCallback(
+    (alerts: NotificationRecord[], enabled: boolean) => {
+      if (!enabled || typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+        return;
+      }
+      for (const a of alerts) {
+        if (browserNotifiedRef.current.has(a.notificationId)) continue;
+        browserNotifiedRef.current.add(a.notificationId);
+        try {
+          new Notification(
+            a.type === 'missed'
+              ? `Missed Appointment: ${a.patientName}`
+              : `Upcoming Appointment: ${a.patientName}`,
+            {
+              body: `${a.patientId} (${a.category}) · ${a.doctorName} · ${a.scheduledDate} ${a.scheduledTime}`,
+              icon: '/pwa-192x192.png',
+              tag: a.notificationId,
+            }
+          );
+        } catch {
+          // Notification API may be restricted inside some frames
+        }
+      }
+    },
+    []
+  );
+
+  const runAlertCheck = useCallback(
+    async (silent = false) => {
+      if (!spreadsheetId || !isOnline) return;
+      if (!silent) setCheckingAlerts(true);
+      try {
+        const res = await clinicApi.checkAlerts(spreadsheetId);
+        setClinicData((prev) =>
+          prev
+            ? {
+                ...prev,
+                appointments: res.appointments,
+                notifications: res.notifications,
+              }
+            : prev
+        );
+        if (res.newAlerts.length > 0) {
+          fireBrowserNotifications(
+            res.newAlerts,
+            clinicData?.settings.browserNotificationsEnabled ?? true
+          );
+        }
+        if (!silent) {
+          showToast(
+            'success',
+            res.newAlerts.length > 0 || res.newlyMissedCount > 0
+              ? `Found ${res.newlyMissedCount} newly missed and ${res.newAlerts.length} new alert(s).`
+              : 'All appointments checked — no new alerts.'
+          );
+        }
+      } catch (err) {
+        if (!silent) handleApiError(err, 'Failed to check alerts.');
+      } finally {
+        if (!silent) setCheckingAlerts(false);
+      }
+    },
+    [spreadsheetId, isOnline, clinicData?.settings.browserNotificationsEnabled, fireBrowserNotifications, handleApiError, showToast]
+  );
+
+  // Automatic 60-second alert polling while app is open
+  useEffect(() => {
+    if (!spreadsheetId || !clinicData || !isOnline) return;
+    const interval = window.setInterval(() => {
+      void runAlertCheck(true);
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, [spreadsheetId, Boolean(clinicData), isOnline, runAlertCheck]);
+
+  // Run initial alert check once clinic data loads
+  const initialCheckedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (spreadsheetId && clinicData && initialCheckedRef.current !== spreadsheetId) {
+      initialCheckedRef.current = spreadsheetId;
+      void runAlertCheck(true);
+    }
+  }, [spreadsheetId, clinicData, runAlertCheck]);
+
+  // Derived alert counts & active pop-ups
+  const activePopupAlerts = useMemo(
+    () => (clinicData?.notifications || []).filter((n) => !n.dismissed && !n.read),
+    [clinicData?.notifications]
+  );
+  const unreadUpcomingCount = useMemo(
+    () =>
+      (clinicData?.notifications || []).filter((n) => !n.read && n.type !== 'missed').length,
+    [clinicData?.notifications]
+  );
+  const unreadMissedCount = useMemo(
+    () =>
+      (clinicData?.notifications || []).filter((n) => !n.read && n.type === 'missed').length,
+    [clinicData?.notifications]
+  );
+
+  const profilePatient = useMemo(
+    () =>
+      profilePatientId && clinicData
+        ? clinicData.patients.find((p) => p.patientId === profilePatientId) || null
+        : null,
+    [profilePatientId, clinicData]
+  );
+
+  // Patient handlers
+  const handleSavePatient = async (payload: {
+    patientId?: string;
+    patientName: string;
+    category: PatientCategory;
+    phone1: string;
+    phone2: string;
+    phone3: string;
+    additionalPhones: string;
+    status: PatientStatus;
+  }) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      if (editingPatient) {
+        const res = await clinicApi.updatePatient(spreadsheetId, editingPatient.patientId, payload);
+        setClinicData((prev) =>
+          prev
+            ? {
+                ...prev,
+                patients: prev.patients.map((p) =>
+                  p.patientId === res.patient.patientId ? res.patient : p
+                ),
+              }
+            : prev
+        );
+        showToast('success', `Saved changes for ${res.patient.patientName}.`);
+      } else {
+        const res = await clinicApi.createPatient(spreadsheetId, payload);
+        setClinicData((prev) =>
+          prev ? { ...prev, patients: [...prev.patients, res.patient] } : prev
+        );
+        showToast('success', `Added ${res.patient.patientName} (${res.patient.patientId}) to Google Sheets.`);
+      }
+      setPatientModalOpen(false);
+      setEditingPatient(null);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRequestTogglePatientStatus = (patient: Patient) => {
+    const nextStatus: PatientStatus = patient.status === 'Active' ? 'Inactive' : 'Active';
+    setConfirmState({
+      title: `Set ${patient.patientName} as ${nextStatus}?`,
+      description:
+        nextStatus === 'Inactive'
+          ? 'The patient will remain in your Google Sheet with their complete appointment history preserved.'
+          : 'The patient will be marked Active for ongoing visits and future appointments.',
+      details: [`Patient ID: ${patient.patientId}`, `Category: ${patient.category}`],
+      confirmLabel: `Set ${nextStatus}`,
+      variant: 'primary',
+      onConfirm: async () => {
+        if (!spreadsheetId) return;
+        const res = await clinicApi.updatePatient(spreadsheetId, patient.patientId, {
+          status: nextStatus,
+        });
+        setClinicData((prev) =>
+          prev
+            ? {
+                ...prev,
+                patients: prev.patients.map((p) =>
+                  p.patientId === res.patient.patientId ? res.patient : p
+                ),
+              }
+            : prev
+        );
+        showToast('success', `${patient.patientName} is now ${nextStatus}.`);
+      },
+    });
+  };
+
+  // Appointment handlers
+  const handleSaveAppointment = async (payload: {
+    patientId: string;
+    doctorId: string;
+    date: string;
+    time: string;
+    durationMinutes: number;
+    notes: string;
+  }) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      if (apptModalMode === 'reschedule' && targetAppointment) {
+        const res = await clinicApi.rescheduleAppointment(
+          spreadsheetId,
+          targetAppointment.appointmentId,
+          payload
+        );
+        setClinicData((prev) =>
+          prev
+            ? {
+                ...prev,
+                appointments: [
+                  ...prev.appointments.map((a) =>
+                    a.appointmentId === res.originalAppointment.appointmentId
+                      ? res.originalAppointment
+                      : a
+                  ),
+                  res.newAppointment,
+                ],
+              }
+            : prev
+        );
+        showToast(
+          res.calendarWarning ? 'warn' : 'success',
+          res.calendarWarning
+            ? `Rescheduled in Sheets (Calendar note: ${res.calendarWarning}).`
+            : `Rescheduled to ${res.newAppointment.date} ${res.newAppointment.time} — original history preserved.`
+        );
+      } else if (apptModalMode === 'edit' && targetAppointment) {
+        const res = await clinicApi.updateAppointment(
+          spreadsheetId,
+          targetAppointment.appointmentId,
+          payload
+        );
+        setClinicData((prev) =>
+          prev
+            ? {
+                ...prev,
+                appointments: prev.appointments.map((a) =>
+                  a.appointmentId === res.appointment.appointmentId ? res.appointment : a
+                ),
+              }
+            : prev
+        );
+        showToast(
+          res.calendarWarning ? 'warn' : 'success',
+          res.calendarWarning
+            ? `Updated in Sheets (Calendar note: ${res.calendarWarning}).`
+            : 'Appointment updated and synced with Google Calendar.'
+        );
+      } else {
+        const res = await clinicApi.createAppointment(spreadsheetId, payload);
+        setClinicData((prev) =>
+          prev ? { ...prev, appointments: [...prev.appointments, res.appointment] } : prev
+        );
+        showToast(
+          res.calendarWarning ? 'warn' : 'success',
+          res.calendarWarning
+            ? `Saved in Sheets (Calendar note: ${res.calendarWarning}).`
+            : `Scheduled ${res.appointment.patientName} and added to Google Calendar.`
+        );
+      }
+      setApptModalOpen(false);
+      setTargetAppointment(null);
+      setApptInitialPatientId(undefined);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleUpdateAppointmentStatus = async (
+    appt: Appointment,
+    status: Appointment['status']
+  ) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.updateAppointment(spreadsheetId, appt.appointmentId, { status });
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              appointments: prev.appointments.map((a) =>
+                a.appointmentId === res.appointment.appointmentId ? res.appointment : a
+              ),
+            }
+          : prev
+      );
+      showToast('success', `Marked ${appt.patientName}'s appointment as ${status}.`);
+    } catch (err) {
+      handleApiError(err, 'Failed to update appointment status.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRequestCancelAppointment = (appt: Appointment) => {
+    setConfirmState({
+      title: `Cancel appointment for ${appt.patientName}?`,
+      description:
+        'The appointment will stay in history marked as Cancelled and its Google Calendar event will be cancelled.',
+      details: [
+        `Appointment ID: ${appt.appointmentId}`,
+        `Scheduled: ${appt.date} at ${appt.time}`,
+        `Doctor: ${appt.doctorName}`,
+      ],
+      confirmLabel: 'Cancel Appointment',
+      variant: 'danger',
+      onConfirm: async () => {
+        await handleUpdateAppointmentStatus(appt, 'Cancelled');
+      },
+    });
+  };
+
+  // Notification handlers
+  const handleDismissAlert = async (alert: NotificationRecord) => {
+    if (!spreadsheetId) return;
+    setBusyAlertId(alert.notificationId);
+    try {
+      const res = await clinicApi.updateNotification(spreadsheetId, alert.notificationId, {
+        dismissed: true,
+        read: true,
+      });
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              notifications: prev.notifications.map((n) =>
+                n.notificationId === res.notification.notificationId ? res.notification : n
+              ),
+            }
+          : prev
+      );
+    } catch (err) {
+      handleApiError(err, 'Failed to dismiss notification.');
+    } finally {
+      setBusyAlertId(null);
+    }
+  };
+
+  const handleMarkNotificationRead = async (n: NotificationRecord) => {
+    if (!spreadsheetId) return;
+    try {
+      const res = await clinicApi.updateNotification(spreadsheetId, n.notificationId, {
+        read: true,
+      });
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              notifications: prev.notifications.map((item) =>
+                item.notificationId === res.notification.notificationId ? res.notification : item
+              ),
+            }
+          : prev
+      );
+    } catch (err) {
+      handleApiError(err, 'Failed to update notification.');
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    if (!spreadsheetId) return;
+    try {
+      const res = await clinicApi.markAllNotificationsRead(spreadsheetId);
+      setClinicData((prev) => (prev ? { ...prev, notifications: res.notifications } : prev));
+      showToast('success', 'All notifications marked as read.');
+    } catch (err) {
+      handleApiError(err, 'Failed to mark notifications read.');
+    }
+  };
+
+  const handleAlertComplete = async (alert: NotificationRecord) => {
+    if (!clinicData) return;
+    const appt = clinicData.appointments.find((a) => a.appointmentId === alert.appointmentId);
+    setBusyAlertId(alert.notificationId);
+    try {
+      if (appt) await handleUpdateAppointmentStatus(appt, 'Completed');
+      await handleDismissAlert(alert);
+    } finally {
+      setBusyAlertId(null);
+    }
+  };
+
+  const handleAlertReschedule = (alert: NotificationRecord) => {
+    if (!clinicData) return;
+    const appt = clinicData.appointments.find((a) => a.appointmentId === alert.appointmentId);
+    if (!appt) {
+      setProfilePatientId(alert.patientId);
+      return;
+    }
+    setTargetAppointment(appt);
+    setApptModalMode('reschedule');
+    setApptModalOpen(true);
+    void handleDismissAlert(alert);
+  };
+
+  const handleSyncCalendar = async () => {
+    if (!spreadsheetId) return;
+    setSyncingCalendar(true);
+    try {
+      const res = await clinicApi.syncCalendar(spreadsheetId);
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: res.settings,
+              appointments: res.appointments,
+            }
+          : prev
+      );
+      showToast(
+        'success',
+        res.syncedChanges > 0
+          ? `Synced ${res.syncedChanges} update(s) from Google Calendar.`
+          : 'Google Calendar is up to date.'
+      );
+    } catch (err) {
+      handleApiError(err, 'Calendar sync failed.');
+    } finally {
+      setSyncingCalendar(false);
+    }
+  };
+
+  // Doctor handlers
+  const handleAddDoctor = async (name: string) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.createDoctor(spreadsheetId, {
+        doctorName: name,
+        status: 'Active',
+      });
+      setClinicData((prev) =>
+        prev ? { ...prev, doctors: [...prev.doctors, res.doctor] } : prev
+      );
+      showToast('success', `Added ${res.doctor.doctorName}.`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleUpdateDoctor = async (
+    doctorId: string,
+    payload: { doctorName?: string; status?: DoctorStatus }
+  ) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.updateDoctor(spreadsheetId, doctorId, payload);
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              doctors: prev.doctors.map((d) => (d.doctorId === doctorId ? res.doctor : d)),
+            }
+          : prev
+      );
+      showToast('success', `Updated ${res.doctor.doctorName}.`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRequestToggleDoctorStatus = (doctor: Doctor) => {
+    const nextStatus: DoctorStatus = doctor.status === 'Active' ? 'Inactive' : 'Active';
+    setConfirmState({
+      title: `${nextStatus === 'Inactive' ? 'Deactivate' : 'Reactivate'} ${doctor.doctorName}?`,
+      description:
+        nextStatus === 'Inactive'
+          ? 'All historical appointments with this doctor will remain intact. They simply will not appear in new booking dropdowns.'
+          : 'This doctor will be available for new appointments again.',
+      confirmLabel: nextStatus === 'Inactive' ? 'Deactivate' : 'Reactivate',
+      variant: nextStatus === 'Inactive' ? 'danger' : 'primary',
+      onConfirm: async () => {
+        await handleUpdateDoctor(doctor.doctorId, { status: nextStatus });
+      },
+    });
+  };
+
+  // Settings & Users handlers
+  const handleSaveSettings = async (patch: Partial<AppSettings>) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.updateSettings(spreadsheetId, patch);
+      setClinicData((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleAddUser = async (email: string, name: string, role: UserRole) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.addUser(spreadsheetId, { email, name, role });
+      setClinicData((prev) => (prev ? { ...prev, users: [...prev.users, res.user] } : prev));
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleUpdateUser = async (target: UserRecord, patch: Partial<UserRecord>) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.updateUser(spreadsheetId, target.userId, patch);
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              users: prev.users.map((u) => (u.userId === target.userId ? res.user : u)),
+            }
+          : prev
+      );
+      showToast('success', `Updated access for ${res.user.email}.`);
+    } catch (err) {
+      handleApiError(err, 'Failed to update user.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // Loading auth spinner
+  if (isCheckingAuth) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="flex flex-col items-center gap-3">
+          <img src="/icon.svg" alt="DentaDesk" className="h-10 w-10 rounded-lg" />
+          <p className="text-sm font-medium text-slate-600">Loading DentaDesk...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Signed-out connect screen (never fake seed data!)
+  if (needsAuth) {
+    return (
+      <SignedOutScreen
+        onSignIn={handleSignIn}
+        isSigningIn={isSigningIn}
+        notice={authNotice}
+      />
+    );
+  }
+
+  // First-run Google Sheets setup
+  if (needsSpreadsheetSetup) {
+    return (
+      <SpreadsheetSetupScreen
+        userEmail={user?.email || ''}
+        onCreateNew={handleCreateSpreadsheet}
+        onConnectExisting={handleConnectExistingSpreadsheet}
+        onLogout={handleLogout}
+        busy={setupBusy}
+        error={setupError}
+      />
+    );
+  }
+
+  // Bootstrapping live Sheets data
+  if (bootstrapping || !clinicData) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="flex flex-col items-center gap-3 text-center px-6">
+          <RefreshCw className="h-6 w-6 animate-spin text-[#173782]" />
+          <p className="text-sm font-medium text-slate-700">
+            Syncing with Google Sheets &amp; Google Calendar...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const todayDateStr = getLocalDateString(new Date(), clinicData.settings.timeZone);
+  const navItems: Array<{
+    id: PageRoute;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+    badgeTone?: 'amber' | 'red';
+  }> = [
+    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'patients', label: 'Patients', icon: Users },
+    {
+      id: 'appointments',
+      label: 'Appointments',
+      icon: CalendarDays,
+      badge: unreadUpcomingCount > 0 ? unreadUpcomingCount : undefined,
+      badgeTone: 'amber',
+    },
+    { id: 'doctors', label: 'Doctors', icon: Stethoscope },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      icon: Bell,
+      badge: unreadMissedCount + unreadUpcomingCount > 0 ? unreadMissedCount + unreadUpcomingCount : undefined,
+      badgeTone: unreadMissedCount > 0 ? 'red' : 'amber',
+    },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
+
+  const renderSidebarContent = () => (
+    <div className="flex h-full flex-col">
+      <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-5">
+        <img src="/icon.svg" alt="DentaDesk" className="h-8 w-8 rounded-lg shrink-0" />
+        <span className="text-lg font-bold tracking-tight text-[#173782] whitespace-nowrap">
+          DentaDesk
+        </span>
+      </div>
+
+      <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Main navigation">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = route === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setRoute(item.id);
+                setMobileMenuOpen(false);
+              }}
+              className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                active
+                  ? 'bg-[#eef2fa] text-[#173782] font-semibold'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <span className="flex items-center gap-3 whitespace-nowrap">
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {item.label}
+              </span>
+              {item.badge !== undefined && (
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                    item.badgeTone === 'red'
+                      ? 'bg-red-600 text-white'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Alert Counter Summary */}
+      {(unreadUpcomingCount > 0 || unreadMissedCount > 0) && (
+        <div className="mx-3 mb-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="text-slate-600">Upcoming alerts</span>
+            <span className="font-bold text-amber-700 tabular-nums">{unreadUpcomingCount}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-slate-600">Missed alerts</span>
+            <span className={`font-bold tabular-nums ${unreadMissedCount > 0 ? 'text-red-600' : 'text-slate-700'}`}>
+              {unreadMissedCount}
+            </span>
+          </div>
+        </div>
+      )}
+
+      <div className="border-t border-slate-200 p-3 space-y-2.5">
+        <PWAInstallButton compact fullWidth />
+        <div className="px-2">
+          <p className="truncate text-xs font-medium text-slate-900">
+            {user?.displayName || user?.email}
+          </p>
+          <p className="truncate text-[11px] text-slate-500">{clinicData.currentUserRole}</p>
+        </div>
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          Sign out
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex">
+      {/* Desktop sidebar */}
+      <aside className="hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col border-r border-slate-200 bg-white sticky top-0 h-screen">
+        {renderSidebarContent()}
+      </aside>
+
+      {/* Mobile slide-out drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative flex w-64 max-w-[82vw] flex-col bg-white shadow-xl">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Close navigation menu"
+              className="absolute right-3 top-4 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            {renderSidebarContent()}
+          </aside>
+        </div>
+      )}
+
+      {/* Main area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top bar */}
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-slate-900">
+                {clinicData.settings.clinicName}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              disabled={loadingData || !isOnline}
+              onClick={refreshData}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingData ? 'animate-spin' : ''}`} />
+              Sync Sheets
+            </button>
+          </div>
+        </header>
+
+        {/* Offline warning banner */}
+        {!isOnline && (
+          <div
+            role="status"
+            className="flex items-center justify-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900"
+          >
+            <WifiOff className="h-3.5 w-3.5 shrink-0" />
+            You are offline. Changes cannot be saved to Google Sheets until synchronization is restored.
+          </div>
+        )}
+
+        {/* Transient toast */}
+        {toast && (
+          <div className="px-4 sm:px-6 pt-4">
+            <div
+              role="status"
+              className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 text-sm ${
+                toast.kind === 'error'
+                  ? 'border-red-200 bg-red-50 text-red-800'
+                  : toast.kind === 'warn'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              }`}
+            >
+              <span>{toast.text}</span>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                aria-label="Dismiss message"
+                className="opacity-70 hover:opacity-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Active page content */}
+        <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8 max-w-7xl w-full mx-auto">
+          {route === 'dashboard' && (
+            <DashboardPage
+              patients={clinicData.patients}
+              appointments={clinicData.appointments}
+              notifications={clinicData.notifications}
+              timeZone={clinicData.settings.timeZone}
+              userRole={clinicData.currentUserRole}
+              onAddPatient={() => {
+                setEditingPatient(null);
+                setPatientModalOpen(true);
+              }}
+              onImportPatients={() => setBulkImportOpen(true)}
+              onScheduleAppointment={() => {
+                setTargetAppointment(null);
+                setApptInitialPatientId(undefined);
+                setApptModalMode('create');
+                setApptModalOpen(true);
+              }}
+              onViewPatient={(pid) => setProfilePatientId(pid)}
+              onUpdateAppointmentStatus={handleUpdateAppointmentStatus}
+              onRescheduleAppointment={(appt) => {
+                setTargetAppointment(appt);
+                setApptModalMode('reschedule');
+                setApptModalOpen(true);
+              }}
+              onOpenNotifications={() => setRoute('notifications')}
+            />
+          )}
+
+          {route === 'patients' && (
+            <PatientsPage
+              patients={clinicData.patients}
+              userRole={clinicData.currentUserRole}
+              onAddPatient={() => {
+                setEditingPatient(null);
+                setPatientModalOpen(true);
+              }}
+              onImportPatients={() => setBulkImportOpen(true)}
+              onEditPatient={(p) => {
+                setEditingPatient(p);
+                setPatientModalOpen(true);
+              }}
+              onViewPatient={(pid) => setProfilePatientId(pid)}
+              onToggleStatus={handleRequestTogglePatientStatus}
+            />
+          )}
+
+          {route === 'appointments' && (
+            <AppointmentsPage
+              appointments={clinicData.appointments}
+              patients={clinicData.patients}
+              doctors={clinicData.doctors}
+              timeZone={clinicData.settings.timeZone}
+              userRole={clinicData.currentUserRole}
+              syncingCalendar={syncingCalendar}
+              onSyncCalendar={handleSyncCalendar}
+              onSchedule={() => {
+                setTargetAppointment(null);
+                setApptInitialPatientId(undefined);
+                setApptModalMode('create');
+                setApptModalOpen(true);
+              }}
+              onEdit={(appt) => {
+                setTargetAppointment(appt);
+                setApptModalMode('edit');
+                setApptModalOpen(true);
+              }}
+              onReschedule={(appt) => {
+                setTargetAppointment(appt);
+                setApptModalMode('reschedule');
+                setApptModalOpen(true);
+              }}
+              onUpdateStatus={handleUpdateAppointmentStatus}
+              onRequestCancel={handleRequestCancelAppointment}
+              onViewPatient={(pid) => setProfilePatientId(pid)}
+            />
+          )}
+
+          {route === 'doctors' && (
+            <DoctorsPage
+              doctors={clinicData.doctors}
+              appointments={clinicData.appointments}
+              userRole={clinicData.currentUserRole}
+              busy={actionBusy}
+              onAddDoctor={handleAddDoctor}
+              onUpdateDoctor={handleUpdateDoctor}
+              onRequestToggleStatus={handleRequestToggleDoctorStatus}
+            />
+          )}
+
+          {route === 'notifications' && (
+            <NotificationsPage
+              notifications={clinicData.notifications}
+              timeZone={clinicData.settings.timeZone}
+              checkingAlerts={checkingAlerts}
+              onCheckAlertsNow={() => void runAlertCheck(false)}
+              onMarkRead={handleMarkNotificationRead}
+              onMarkAllRead={handleMarkAllRead}
+              onDismiss={handleDismissAlert}
+              onViewPatient={(pid) => setProfilePatientId(pid)}
+              onMarkCompleted={handleAlertComplete}
+              onReschedule={handleAlertReschedule}
+            />
+          )}
+
+          {route === 'settings' && (
+            <SettingsPage
+              settings={clinicData.settings}
+              users={clinicData.users}
+              logs={clinicData.logs}
+              calendars={calendars}
+              currentUserEmail={user?.email || ''}
+              currentUserRole={clinicData.currentUserRole}
+              busy={actionBusy}
+              onSaveSettings={handleSaveSettings}
+              onAddUser={handleAddUser}
+              onUpdateUser={handleUpdateUser}
+              onReconnectSpreadsheet={() => {
+                setNeedsSpreadsheetSetup(true);
+                setSetupError(null);
+              }}
+              onRefreshCalendars={async () => {
+                const res = await clinicApi.listCalendars();
+                setCalendars(res.calendars);
+              }}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Live in-app upcoming & missed appointment pop-up alerts */}
+      <LiveAlertPopup
+        alerts={activePopupAlerts}
+        todayDateStr={todayDateStr}
+        onViewPatient={(pid) => setProfilePatientId(pid)}
+        onMarkCompleted={handleAlertComplete}
+        onReschedule={handleAlertReschedule}
+        onDismiss={handleDismissAlert}
+        busyId={busyAlertId}
+      />
+
+      {/* Modals */}
+      <PatientFormModal
+        open={patientModalOpen}
+        editingPatient={editingPatient}
+        suggestedId={generateNextPatientId(clinicData.patients.map((p) => p.patientId))}
+        busy={actionBusy}
+        onClose={() => {
+          setPatientModalOpen(false);
+          setEditingPatient(null);
+        }}
+        onSubmit={handleSavePatient}
+      />
+
+      {spreadsheetId && (
+        <BulkImportModal
+          open={bulkImportOpen}
+          spreadsheetId={spreadsheetId}
+          existingPatients={clinicData.patients}
+          onClose={() => setBulkImportOpen(false)}
+          onImportComplete={(updatedPatients, summaryText) => {
+            setClinicData((prev) => (prev ? { ...prev, patients: updatedPatients } : prev));
+            showToast('success', summaryText);
+          }}
+        />
+      )}
+
+      <AppointmentFormModal
+        open={apptModalOpen}
+        mode={apptModalMode}
+        patients={clinicData.patients}
+        doctors={clinicData.doctors}
+        initialPatientId={apptInitialPatientId}
+        targetAppointment={targetAppointment}
+        defaultDurationMinutes={clinicData.settings.defaultDurationMinutes}
+        timeZone={clinicData.settings.timeZone}
+        busy={actionBusy}
+        onClose={() => {
+          setApptModalOpen(false);
+          setTargetAppointment(null);
+          setApptInitialPatientId(undefined);
+        }}
+        onSubmit={handleSaveAppointment}
+      />
+
+      <PatientProfileModal
+        patient={profilePatient}
+        appointments={clinicData.appointments}
+        timeZone={clinicData.settings.timeZone}
+        userRole={clinicData.currentUserRole}
+        onClose={() => setProfilePatientId(null)}
+        onEdit={(p) => {
+          setProfilePatientId(null);
+          setEditingPatient(p);
+          setPatientModalOpen(true);
+        }}
+        onBookAppointment={(pid) => {
+          setProfilePatientId(null);
+          setTargetAppointment(null);
+          setApptInitialPatientId(pid);
+          setApptModalMode('create');
+          setApptModalOpen(true);
+        }}
+        onUpdateAppointmentStatus={handleUpdateAppointmentStatus}
+        onRescheduleAppointment={(appt) => {
+          setProfilePatientId(null);
+          setTargetAppointment(appt);
+          setApptModalMode('reschedule');
+          setApptModalOpen(true);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        details={confirmState?.details}
+        confirmLabel={confirmState?.confirmLabel}
+        variant={confirmState?.variant}
+        busy={actionBusy}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setActionBusy(true);
+          try {
+            await confirmState.onConfirm();
+            setConfirmState(null);
+          } catch (err) {
+            handleApiError(err, 'Operation failed.');
+          } finally {
+            setActionBusy(false);
+          }
+        }}
+      />
+    </div>
+  );
+}

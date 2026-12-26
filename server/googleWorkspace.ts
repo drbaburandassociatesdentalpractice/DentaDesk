@@ -1,0 +1,961 @@
+import type {
+  Appointment,
+  AppointmentStatus,
+  AppSettings,
+  Doctor,
+  DoctorStatus,
+  NotificationRecord,
+  NotificationType,
+  Patient,
+  PatientCategory,
+  PatientStatus,
+  SyncLogEntry,
+  UserAccountStatus,
+  UserRecord,
+  UserRole,
+} from '../src/types';
+import {
+  buildCalendarEventDescription,
+  buildCalendarEventTitle,
+  zonedDateTimeToUtcMs,
+} from '../src/utils/appointmentLogic';
+
+export const SPREADSHEET_TITLE = 'PATIENT MANAGEMENT SYSTEM';
+
+export const SHEET_TABS = {
+  PATIENTS: 'PATIENTS',
+  APPOINTMENTS: 'APPOINTMENTS',
+  DOCTORS: 'DOCTORS',
+  SETTINGS: 'SETTINGS',
+  NOTIFICATIONS: 'NOTIFICATIONS',
+  USERS: 'USERS',
+  LOGS: 'LOGS',
+} as const;
+
+export const HEADERS = {
+  PATIENTS: [
+    'Patient ID',
+    'Patient Name',
+    'Category',
+    'Phone 1',
+    'Phone 2',
+    'Phone 3',
+    'Additional Phone Numbers',
+    'Status',
+    'Added Date',
+    'Updated Date',
+  ],
+  APPOINTMENTS: [
+    'Appointment ID',
+    'Patient ID',
+    'Patient Name',
+    'Doctor ID',
+    'Doctor Name',
+    'Appointment Date',
+    'Appointment Time',
+    'Duration',
+    'Status',
+    'Notes',
+    'Created Date',
+    'Updated Date',
+    'Calendar Event ID',
+    'Original Appointment ID',
+    'Reminder 24h Sent',
+    'Reminder 1h Sent',
+    'Missed Alert Sent',
+  ],
+  DOCTORS: ['Doctor ID', 'Doctor Name', 'Status', 'Added Date'],
+  SETTINGS: ['Key', 'Value'],
+  NOTIFICATIONS: [
+    'Notification ID',
+    'Type',
+    'Appointment ID',
+    'Patient ID',
+    'Patient Name',
+    'Category',
+    'Phone',
+    'Doctor Name',
+    'Scheduled Date',
+    'Scheduled Time',
+    'Message',
+    'Created At',
+    'Read',
+    'Dismissed',
+    'Channel',
+  ],
+  USERS: ['User ID', 'Email', 'Name', 'Role', 'Status', 'Added Date'],
+  LOGS: ['Timestamp', 'Source', 'Level', 'Message'],
+} as const;
+
+export class GoogleApiError extends Error {
+  status: number;
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function googleFetch<T = any>(
+  url: string,
+  accessToken: string,
+  options: RequestInit = {},
+  retries = 2
+): Promise<T> {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+    });
+
+    if (res.status === 204) {
+      return undefined as T;
+    }
+
+    const text = await res.text();
+    let json: any = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+
+    if (res.ok) {
+      return json as T;
+    }
+
+    const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+    if (retryable && attempt < retries) {
+      await sleep(400 * Math.pow(2, attempt));
+      continue;
+    }
+
+    const message =
+      json?.error?.message ||
+      json?.error_description ||
+      `Google API request failed with status ${res.status}`;
+    const code = json?.error?.status || undefined;
+    throw new GoogleApiError(res.status, message, code);
+  }
+  throw new GoogleApiError(500, 'Google API request exhausted retries');
+}
+
+export interface VerifiedGoogleUser {
+  email: string;
+  name: string;
+  picture?: string;
+}
+
+export async function verifyGoogleAccessToken(accessToken: string): Promise<VerifiedGoogleUser> {
+  const info = await googleFetch<{
+    email?: string;
+    name?: string;
+    picture?: string;
+    email_verified?: boolean;
+  }>('https://www.googleapis.com/oauth2/v3/userinfo', accessToken, {}, 1);
+
+  if (!info?.email) {
+    throw new GoogleApiError(401, 'Invalid Google access token (missing email)');
+  }
+  return {
+    email: info.email.toLowerCase(),
+    name: info.name || info.email.split('@')[0],
+    picture: info.picture,
+  };
+}
+
+export interface DriveSpreadsheetSummary {
+  id: string;
+  name: string;
+  modifiedTime: string;
+}
+
+export async function listDriveSpreadsheets(
+  accessToken: string,
+  nameContains?: string
+): Promise<DriveSpreadsheetSummary[]> {
+  const qParts = [
+    "mimeType = 'application/vnd.google-apps.spreadsheet'",
+    'trashed = false',
+  ];
+  if (nameContains && nameContains.trim()) {
+    const escaped = nameContains.trim().replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    qParts.push(`name contains '${escaped}'`);
+  }
+  const params = new URLSearchParams({
+    q: qParts.join(' and '),
+    pageSize: '50',
+    orderBy: 'modifiedTime desc',
+    fields: 'files(id,name,modifiedTime)',
+  });
+  const res = await googleFetch<{ files?: DriveSpreadsheetSummary[] }>(
+    `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+    accessToken
+  );
+  return res.files || [];
+}
+
+export async function findPrimaryClinicSpreadsheet(
+  accessToken: string
+): Promise<DriveSpreadsheetSummary | null> {
+  const matches = await listDriveSpreadsheets(accessToken, SPREADSHEET_TITLE);
+  const exact = matches.find((f) => f.name.trim().toUpperCase() === SPREADSHEET_TITLE);
+  return exact || null;
+}
+
+export async function getSpreadsheetMetadata(accessToken: string, spreadsheetId: string) {
+  return googleFetch<{
+    spreadsheetId: string;
+    properties: { title: string; timeZone?: string };
+    sheets: Array<{ properties: { sheetId: number; title: string; index: number } }>;
+  }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=spreadsheetId,properties(title,timeZone),sheets.properties(sheetId,title,index)`,
+    accessToken
+  );
+}
+
+export async function readSheetValues(
+  accessToken: string,
+  spreadsheetId: string,
+  range: string
+): Promise<string[][]> {
+  const res = await googleFetch<{ values?: string[][] }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`,
+    accessToken
+  );
+  return res.values || [];
+}
+
+export async function createClinicSpreadsheet(
+  accessToken: string,
+  owner: VerifiedGoogleUser,
+  timeZone: string
+): Promise<{ spreadsheetId: string; spreadsheetName: string }> {
+  const body = {
+    properties: {
+      title: SPREADSHEET_TITLE,
+      timeZone: timeZone || 'Asia/Karachi',
+    },
+    sheets: Object.values(SHEET_TABS).map((title, index) => ({
+      properties: {
+        title,
+        index,
+        gridProperties: {
+          frozenRowCount: 1,
+        },
+      },
+    })),
+  };
+
+  const created = await googleFetch<{
+    spreadsheetId: string;
+    properties: { title: string };
+    sheets: Array<{ properties: { sheetId: number; title: string } }>;
+  }>('https://sheets.googleapis.com/v4/spreadsheets', accessToken, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+  const spreadsheetId = created.spreadsheetId;
+  await ensureClinicSchema(accessToken, spreadsheetId, owner, timeZone);
+
+  return {
+    spreadsheetId,
+    spreadsheetName: created.properties.title || SPREADSHEET_TITLE,
+  };
+}
+
+export async function ensureClinicSchema(
+  accessToken: string,
+  spreadsheetId: string,
+  owner: VerifiedGoogleUser,
+  defaultTimeZone: string
+): Promise<void> {
+  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const existingTabs = new Map<string, number>();
+  for (const s of meta.sheets) {
+    existingTabs.set(s.properties.title, s.properties.sheetId);
+  }
+
+  // Create any missing required tabs
+  const addRequests: any[] = [];
+  for (const tab of Object.values(SHEET_TABS)) {
+    if (!existingTabs.has(tab)) {
+      addRequests.push({
+        addSheet: {
+          properties: {
+            title: tab,
+            gridProperties: { frozenRowCount: 1 },
+          },
+        },
+      });
+    }
+  }
+
+  if (addRequests.length > 0) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      { method: 'POST', body: JSON.stringify({ requests: addRequests }) }
+    );
+  }
+
+  // Refresh sheet IDs after adding tabs
+  const updatedMeta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const patientsSheetId = updatedMeta.sheets.find(
+    (s) => s.properties.title === SHEET_TABS.PATIENTS
+  )?.properties.sheetId;
+
+  // Read row 1 of every tab to only write headers if blank
+  const ranges = Object.values(SHEET_TABS).map((tab) => `'${tab}'!A1:Q2`);
+  const batchRes = await googleFetch<{ valueRanges?: Array<{ values?: string[][] }> }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${ranges
+      .map((r) => `ranges=${encodeURIComponent(r)}`)
+      .join('&')}`,
+    accessToken
+  );
+
+  const headerData: Array<{ range: string; values: string[][] }> = [];
+  const tabs = Object.values(SHEET_TABS);
+  tabs.forEach((tab, idx) => {
+    const vals = batchRes.valueRanges?.[idx]?.values || [];
+    if (vals.length === 0 || (vals[0] || []).length === 0) {
+      headerData.push({
+        range: `'${tab}'!A1`,
+        values: [[...HEADERS[tab]]],
+      });
+    }
+  });
+
+  if (headerData.length > 0) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          valueInputOption: 'RAW',
+          data: headerData,
+        }),
+      }
+    );
+  }
+
+  // Ensure phone columns (D:G) on PATIENTS are formatted as plain text (@) to preserve leading zeros
+  if (patientsSheetId !== undefined) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              repeatCell: {
+                range: {
+                  sheetId: patientsSheetId,
+                  startColumnIndex: 3,
+                  endColumnIndex: 7,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    numberFormat: { type: 'TEXT' },
+                  },
+                },
+                fields: 'userEnteredFormat.numberFormat',
+              },
+            },
+          ],
+        }),
+      }
+    ).catch(() => {
+      // Non-fatal formatting failure
+    });
+  }
+
+  // Seed SETTINGS and initial Administrator row in USERS ONLY if empty
+  const existingSettings = await readSheetValues(
+    accessToken,
+    spreadsheetId,
+    `'${SHEET_TABS.SETTINGS}'!A2:B50`
+  );
+  if (existingSettings.length === 0) {
+    const defaults: Array<[string, string]> = [
+      ['spreadsheetId', spreadsheetId],
+      ['spreadsheetName', updatedMeta.properties.title || SPREADSHEET_TITLE],
+      ['calendarId', 'primary'],
+      ['calendarName', 'Primary Calendar'],
+      ['connectedAccount', owner.email],
+      ['timeZone', defaultTimeZone || 'Asia/Karachi'],
+      ['defaultDurationMinutes', '30'],
+      ['gracePeriodMinutes', '30'],
+      ['reminder24hEnabled', 'true'],
+      ['reminder1hEnabled', 'true'],
+      ['reminder15mEnabled', 'true'],
+      ['missedAlertsEnabled', 'true'],
+      ['browserNotificationsEnabled', 'true'],
+      ['emailNotificationsEnabled', 'false'],
+      ['notificationRecipients', owner.email],
+      ['calendarSyncToken', ''],
+      ['lastSyncedAt', new Date().toISOString()],
+      ['clinicName', 'DentaDesk Clinic'],
+    ];
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${SHEET_TABS.SETTINGS}'!A2:B${defaults.length + 1}`)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: defaults }),
+      }
+    );
+  }
+
+  const existingUsers = await readSheetValues(
+    accessToken,
+    spreadsheetId,
+    `'${SHEET_TABS.USERS}'!A2:F100`
+  );
+  const ownerExists = existingUsers.some(
+    (r) => (r[1] || '').trim().toLowerCase() === owner.email.toLowerCase()
+  );
+  if (existingUsers.length === 0 || !ownerExists) {
+    const today = new Date().toISOString().slice(0, 10);
+    await appendRows(accessToken, spreadsheetId, SHEET_TABS.USERS, [
+      [
+        `USR-${String(existingUsers.length + 1).padStart(3, '0')}`,
+        owner.email,
+        owner.name,
+        'Administrator',
+        'Active',
+        today,
+      ],
+    ]);
+  }
+}
+
+export async function appendRows(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  rows: string[][]
+): Promise<void> {
+  if (rows.length === 0) return;
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+    const chunk = rows.slice(i, i + CHUNK_SIZE);
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${tabName}'!A1`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({ values: chunk }),
+      }
+    );
+  }
+}
+
+export async function replaceTabRows(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  colEnd: string,
+  rows: string[][]
+): Promise<void> {
+  // Clear rows below header safely, then write updated rows in batches
+  await googleFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${tabName}'!A2:${colEnd}`)}:clear`,
+    accessToken,
+    { method: 'POST', body: JSON.stringify({}) }
+  );
+  if (rows.length === 0) return;
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+    const chunk = rows.slice(i, i + CHUNK_SIZE);
+    const startRow = i + 2;
+    const endRow = startRow + chunk.length - 1;
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${tabName}'!A${startRow}:${colEnd}${endRow}`)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: chunk }),
+      }
+    );
+  }
+}
+
+export async function appendLog(
+  accessToken: string,
+  spreadsheetId: string,
+  level: 'INFO' | 'WARN' | 'ERROR',
+  source: string,
+  message: string
+): Promise<void> {
+  try {
+    await appendRows(accessToken, spreadsheetId, SHEET_TABS.LOGS, [
+      [new Date().toISOString(), source, level, message],
+    ]);
+  } catch {
+    // Logging must never break primary workflows
+  }
+}
+
+// ---------- Serializers & Parsers ----------
+
+export function rowToPatient(row: string[]): Patient | null {
+  const patientId = (row[0] || '').trim();
+  if (!patientId) return null;
+  const catRaw = (row[2] || '').trim();
+  const category: PatientCategory = catRaw === 'Ortho' ? 'Ortho' : 'General';
+  const statRaw = (row[7] || '').trim();
+  const status: PatientStatus = statRaw === 'Inactive' ? 'Inactive' : 'Active';
+  return {
+    patientId,
+    patientName: (row[1] || '').trim(),
+    category,
+    phone1: String(row[3] ?? '').replace(/^'/, '').trim(),
+    phone2: String(row[4] ?? '').replace(/^'/, '').trim(),
+    phone3: String(row[5] ?? '').replace(/^'/, '').trim(),
+    additionalPhones: String(row[6] ?? '').replace(/^'/, '').trim(),
+    status,
+    addedDate: (row[8] || '').trim(),
+    updatedDate: (row[9] || '').trim(),
+  };
+}
+
+export function patientToRow(p: Patient): string[] {
+  return [
+    p.patientId,
+    p.patientName,
+    p.category,
+    p.phone1,
+    p.phone2,
+    p.phone3,
+    p.additionalPhones,
+    p.status,
+    p.addedDate,
+    p.updatedDate,
+  ];
+}
+
+export function rowToAppointment(row: string[]): Appointment | null {
+  const appointmentId = (row[0] || '').trim();
+  if (!appointmentId) return null;
+  const statusRaw = (row[8] || 'Upcoming').trim();
+  const allowed: AppointmentStatus[] = ['Upcoming', 'Completed', 'Missed', 'Cancelled', 'Rescheduled'];
+  const status: AppointmentStatus = allowed.includes(statusRaw as AppointmentStatus)
+    ? (statusRaw as AppointmentStatus)
+    : 'Upcoming';
+  return {
+    appointmentId,
+    patientId: (row[1] || '').trim(),
+    patientName: (row[2] || '').trim(),
+    doctorId: (row[3] || '').trim(),
+    doctorName: (row[4] || '').trim(),
+    date: (row[5] || '').trim(),
+    time: (row[6] || '').trim(),
+    durationMinutes: Math.max(5, parseInt(row[7] || '30', 10) || 30),
+    status,
+    notes: (row[9] || '').trim(),
+    createdDate: (row[10] || '').trim(),
+    updatedDate: (row[11] || '').trim(),
+    calendarEventId: (row[12] || '').trim(),
+    originalAppointmentId: (row[13] || '').trim(),
+    reminder24hSent: String(row[14] || '').toUpperCase() === 'TRUE',
+    reminder1hSent: String(row[15] || '').toUpperCase() === 'TRUE',
+    missedAlertSent: String(row[16] || '').toUpperCase() === 'TRUE',
+  };
+}
+
+export function appointmentToRow(a: Appointment): string[] {
+  return [
+    a.appointmentId,
+    a.patientId,
+    a.patientName,
+    a.doctorId,
+    a.doctorName,
+    a.date,
+    a.time,
+    String(a.durationMinutes),
+    a.status,
+    a.notes,
+    a.createdDate,
+    a.updatedDate,
+    a.calendarEventId,
+    a.originalAppointmentId,
+    a.reminder24hSent ? 'TRUE' : 'FALSE',
+    a.reminder1hSent ? 'TRUE' : 'FALSE',
+    a.missedAlertSent ? 'TRUE' : 'FALSE',
+  ];
+}
+
+export function rowToDoctor(row: string[]): Doctor | null {
+  const doctorId = (row[0] || '').trim();
+  if (!doctorId) return null;
+  const status: DoctorStatus = (row[2] || '').trim() === 'Inactive' ? 'Inactive' : 'Active';
+  return {
+    doctorId,
+    doctorName: (row[1] || '').trim(),
+    status,
+    addedDate: (row[3] || '').trim(),
+  };
+}
+
+export function doctorToRow(d: Doctor): string[] {
+  return [d.doctorId, d.doctorName, d.status, d.addedDate];
+}
+
+export function rowToNotification(row: string[]): NotificationRecord | null {
+  const id = (row[0] || '').trim();
+  if (!id) return null;
+  const typeRaw = (row[1] || 'missed').trim();
+  const allowed: NotificationType[] = ['upcoming_24h', 'upcoming_1h', 'upcoming_15m', 'missed'];
+  const type: NotificationType = allowed.includes(typeRaw as NotificationType)
+    ? (typeRaw as NotificationType)
+    : 'missed';
+  const category: PatientCategory = (row[5] || '').trim() === 'Ortho' ? 'Ortho' : 'General';
+  return {
+    notificationId: id,
+    type,
+    appointmentId: (row[2] || '').trim(),
+    patientId: (row[3] || '').trim(),
+    patientName: (row[4] || '').trim(),
+    category,
+    phone: String(row[6] ?? '').replace(/^'/, '').trim(),
+    doctorName: (row[7] || '').trim(),
+    scheduledDate: (row[8] || '').trim(),
+    scheduledTime: (row[9] || '').trim(),
+    message: (row[10] || '').trim(),
+    createdAt: (row[11] || '').trim(),
+    read: String(row[12] || '').toUpperCase() === 'TRUE',
+    dismissed: String(row[13] || '').toUpperCase() === 'TRUE',
+    channel: (row[14] || 'In-App').trim(),
+  };
+}
+
+export function notificationToRow(n: NotificationRecord): string[] {
+  return [
+    n.notificationId,
+    n.type,
+    n.appointmentId,
+    n.patientId,
+    n.patientName,
+    n.category,
+    n.phone,
+    n.doctorName,
+    n.scheduledDate,
+    n.scheduledTime,
+    n.message,
+    n.createdAt,
+    n.read ? 'TRUE' : 'FALSE',
+    n.dismissed ? 'TRUE' : 'FALSE',
+    n.channel,
+  ];
+}
+
+export function rowToUser(row: string[]): UserRecord | null {
+  const userId = (row[0] || '').trim();
+  const email = (row[1] || '').trim().toLowerCase();
+  if (!userId || !email) return null;
+  const roleRaw = (row[3] || 'Reception').trim();
+  const allowedRoles: UserRole[] = ['Administrator', 'Reception', 'Doctor'];
+  const role: UserRole = allowedRoles.includes(roleRaw as UserRole)
+    ? (roleRaw as UserRole)
+    : 'Reception';
+  const status: UserAccountStatus = (row[4] || '').trim() === 'Inactive' ? 'Inactive' : 'Active';
+  return {
+    userId,
+    email,
+    name: (row[2] || email).trim(),
+    role,
+    status,
+    addedDate: (row[5] || '').trim(),
+  };
+}
+
+export function userToRow(u: UserRecord): string[] {
+  return [u.userId, u.email.toLowerCase(), u.name, u.role, u.status, u.addedDate];
+}
+
+export function rowsToSettings(rows: string[][], spreadsheetId: string): AppSettings {
+  const map = new Map<string, string>();
+  for (const r of rows) {
+    const k = (r[0] || '').trim();
+    if (k) map.set(k, String(r[1] ?? '').trim());
+  }
+  const boolVal = (k: string, fallback: boolean) => {
+    const v = map.get(k);
+    if (v === undefined || v === '') return fallback;
+    return v.toLowerCase() === 'true';
+  };
+  return {
+    spreadsheetId: map.get('spreadsheetId') || spreadsheetId,
+    spreadsheetName: map.get('spreadsheetName') || SPREADSHEET_TITLE,
+    calendarId: map.get('calendarId') || 'primary',
+    calendarName: map.get('calendarName') || 'Primary Calendar',
+    connectedAccount: map.get('connectedAccount') || '',
+    timeZone: map.get('timeZone') || 'Asia/Karachi',
+    defaultDurationMinutes: Math.max(5, parseInt(map.get('defaultDurationMinutes') || '30', 10) || 30),
+    gracePeriodMinutes: Math.max(5, parseInt(map.get('gracePeriodMinutes') || '30', 10) || 30),
+    reminder24hEnabled: boolVal('reminder24hEnabled', true),
+    reminder1hEnabled: boolVal('reminder1hEnabled', true),
+    reminder15mEnabled: boolVal('reminder15mEnabled', true),
+    missedAlertsEnabled: boolVal('missedAlertsEnabled', true),
+    browserNotificationsEnabled: boolVal('browserNotificationsEnabled', true),
+    emailNotificationsEnabled: boolVal('emailNotificationsEnabled', false),
+    notificationRecipients: map.get('notificationRecipients') || '',
+    calendarSyncToken: map.get('calendarSyncToken') || '',
+    lastSyncedAt: map.get('lastSyncedAt') || '',
+    clinicName: map.get('clinicName') || 'DentaDesk Clinic',
+  };
+}
+
+export function settingsToRows(s: AppSettings): string[][] {
+  return [
+    ['spreadsheetId', s.spreadsheetId],
+    ['spreadsheetName', s.spreadsheetName],
+    ['calendarId', s.calendarId],
+    ['calendarName', s.calendarName],
+    ['connectedAccount', s.connectedAccount],
+    ['timeZone', s.timeZone],
+    ['defaultDurationMinutes', String(s.defaultDurationMinutes)],
+    ['gracePeriodMinutes', String(s.gracePeriodMinutes)],
+    ['reminder24hEnabled', s.reminder24hEnabled ? 'true' : 'false'],
+    ['reminder1hEnabled', s.reminder1hEnabled ? 'true' : 'false'],
+    ['reminder15mEnabled', s.reminder15mEnabled ? 'true' : 'false'],
+    ['missedAlertsEnabled', s.missedAlertsEnabled ? 'true' : 'false'],
+    ['browserNotificationsEnabled', s.browserNotificationsEnabled ? 'true' : 'false'],
+    ['emailNotificationsEnabled', s.emailNotificationsEnabled ? 'true' : 'false'],
+    ['notificationRecipients', s.notificationRecipients],
+    ['calendarSyncToken', s.calendarSyncToken],
+    ['lastSyncedAt', s.lastSyncedAt],
+    ['clinicName', s.clinicName],
+  ];
+}
+
+export async function readAllClinicData(accessToken: string, spreadsheetId: string) {
+  const ranges = [
+    `'${SHEET_TABS.PATIENTS}'!A2:J`,
+    `'${SHEET_TABS.APPOINTMENTS}'!A2:Q`,
+    `'${SHEET_TABS.DOCTORS}'!A2:D`,
+    `'${SHEET_TABS.SETTINGS}'!A2:B`,
+    `'${SHEET_TABS.NOTIFICATIONS}'!A2:O`,
+    `'${SHEET_TABS.USERS}'!A2:F`,
+    `'${SHEET_TABS.LOGS}'!A2:D`,
+  ];
+
+  const batch = await googleFetch<{ valueRanges?: Array<{ values?: string[][] }> }>(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?valueRenderOption=FORMATTED_VALUE&${ranges
+      .map((r) => `ranges=${encodeURIComponent(r)}`)
+      .join('&')}`,
+    accessToken
+  );
+
+  const vr = batch.valueRanges || [];
+  const patients = (vr[0]?.values || []).map(rowToPatient).filter((x): x is Patient => x !== null);
+  const appointments = (vr[1]?.values || [])
+    .map(rowToAppointment)
+    .filter((x): x is Appointment => x !== null);
+  const doctors = (vr[2]?.values || []).map(rowToDoctor).filter((x): x is Doctor => x !== null);
+  const settings = rowsToSettings(vr[3]?.values || [], spreadsheetId);
+  const notifications = (vr[4]?.values || [])
+    .map(rowToNotification)
+    .filter((x): x is NotificationRecord => x !== null);
+  const users = (vr[5]?.values || []).map(rowToUser).filter((x): x is UserRecord => x !== null);
+  const logs: SyncLogEntry[] = (vr[6]?.values || [])
+    .filter((r) => r[0])
+    .slice(-50)
+    .reverse()
+    .map((r) => ({
+      timestamp: r[0] || '',
+      source: r[1] || '',
+      level: r[2] === 'ERROR' ? 'ERROR' : r[2] === 'WARN' ? 'WARN' : 'INFO',
+      message: r[3] || '',
+    }));
+
+  return { patients, appointments, doctors, settings, notifications, users, logs };
+}
+
+// ---------- Google Calendar API Helpers ----------
+
+export interface CalendarListItem {
+  id: string;
+  summary: string;
+  primary?: boolean;
+  timeZone?: string;
+}
+
+export async function listGoogleCalendars(accessToken: string): Promise<CalendarListItem[]> {
+  const res = await googleFetch<{ items?: CalendarListItem[] }>(
+    'https://www.googleapis.com/calendar/v3/users/me/calendarList',
+    accessToken
+  );
+  return (res.items || []).map((c) => ({
+    id: c.id,
+    summary: c.summary || c.id,
+    primary: c.primary,
+    timeZone: c.timeZone,
+  }));
+}
+
+function buildEventPayload(params: {
+  appointment: Appointment;
+  patient?: Patient;
+  timeZone: string;
+}) {
+  const { appointment, patient, timeZone } = params;
+  const startMs = zonedDateTimeToUtcMs(appointment.date, appointment.time, timeZone);
+  const endMs = startMs + Math.max(5, appointment.durationMinutes) * 60000;
+
+  let summary = buildCalendarEventTitle(
+    appointment.patientId,
+    appointment.patientName,
+    appointment.doctorName
+  );
+  let colorId: string | undefined;
+  let status: 'confirmed' | 'cancelled' = 'confirmed';
+
+  if (appointment.status === 'Missed') {
+    summary += ' [MISSED]';
+    colorId = '11'; // Tomato red
+  } else if (appointment.status === 'Completed') {
+    summary += ' [COMPLETED]';
+    colorId = '10'; // Basil green
+  } else if (appointment.status === 'Rescheduled') {
+    summary += ' [RESCHEDULED]';
+    colorId = '8'; // Graphite
+  } else if (appointment.status === 'Cancelled') {
+    summary += ' [CANCELLED]';
+    status = 'cancelled';
+  }
+
+  return {
+    summary,
+    description: buildCalendarEventDescription({ appointment, patient }),
+    start: {
+      dateTime: new Date(startMs).toISOString(),
+      timeZone,
+    },
+    end: {
+      dateTime: new Date(endMs).toISOString(),
+      timeZone,
+    },
+    status,
+    ...(colorId ? { colorId } : {}),
+    reminders: {
+      useDefault: false,
+      overrides: [
+        { method: 'popup', minutes: 15 },
+        { method: 'popup', minutes: 60 },
+        { method: 'popup', minutes: 1440 },
+      ],
+    },
+    extendedProperties: {
+      private: {
+        dentadeskAppointmentId: appointment.appointmentId,
+        dentadeskPatientId: appointment.patientId,
+      },
+    },
+  };
+}
+
+export async function createCalendarEvent(params: {
+  accessToken: string;
+  calendarId: string;
+  appointment: Appointment;
+  patient?: Patient;
+  timeZone: string;
+}): Promise<string> {
+  const { accessToken, calendarId, appointment, patient, timeZone } = params;
+  const targetCal = calendarId || 'primary';
+  const payload = buildEventPayload({ appointment, patient, timeZone });
+  const created = await googleFetch<{ id: string }>(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCal)}/events`,
+    accessToken,
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+  return created.id;
+}
+
+export async function updateCalendarEvent(params: {
+  accessToken: string;
+  calendarId: string;
+  eventId: string;
+  appointment: Appointment;
+  patient?: Patient;
+  timeZone: string;
+}): Promise<string> {
+  const { accessToken, calendarId, eventId, appointment, patient, timeZone } = params;
+  const targetCal = calendarId || 'primary';
+  if (!eventId) {
+    return createCalendarEvent({ accessToken, calendarId: targetCal, appointment, patient, timeZone });
+  }
+  const payload = buildEventPayload({ appointment, patient, timeZone });
+  try {
+    const updated = await googleFetch<{ id: string }>(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCal)}/events/${encodeURIComponent(eventId)}`,
+      accessToken,
+      { method: 'PATCH', body: JSON.stringify(payload) }
+    );
+    return updated.id;
+  } catch (err) {
+    if (err instanceof GoogleApiError && err.status === 404) {
+      // Recreate event if manually deleted in Google Calendar (while preserving appointment history)
+      return createCalendarEvent({ accessToken, calendarId: targetCal, appointment, patient, timeZone });
+    }
+    throw err;
+  }
+}
+
+export interface CalendarSyncChanges {
+  nextSyncToken: string;
+  events: Array<{
+    id: string;
+    status?: string;
+    start?: { dateTime?: string };
+    end?: { dateTime?: string };
+    summary?: string;
+    extendedProperties?: { private?: Record<string, string> };
+  }>;
+}
+
+export async function syncCalendarChanges(
+  accessToken: string,
+  calendarId: string,
+  syncToken?: string
+): Promise<CalendarSyncChanges> {
+  const targetCal = calendarId || 'primary';
+  const params = new URLSearchParams({ singleEvents: 'true', showDeleted: 'true', maxResults: '250' });
+  if (syncToken) {
+    params.set('syncToken', syncToken);
+  } else {
+    const since = new Date(Date.now() - 30 * 86400000).toISOString();
+    params.set('timeMin', since);
+  }
+
+  try {
+    const res = await googleFetch<{ items?: CalendarSyncChanges['events']; nextSyncToken?: string }>(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCal)}/events?${params.toString()}`,
+      accessToken
+    );
+    return {
+      nextSyncToken: res.nextSyncToken || syncToken || '',
+      events: res.items || [],
+    };
+  } catch (err) {
+    // 410 GONE indicates expired syncToken — perform full sync reset
+    if (err instanceof GoogleApiError && err.status === 410) {
+      return syncCalendarChanges(accessToken, targetCal, undefined);
+    }
+    throw err;
+  }
+}

@@ -1,0 +1,657 @@
+import type {
+  DuplicateResolution,
+  ImportColumnMapping,
+  ImportFieldKey,
+  ImportSummary,
+  Patient,
+  PatientCategory,
+  PatientStatus,
+  RawImportRow,
+  ValidatedImportRow,
+} from '../types';
+
+export const PATIENT_CATEGORIES: PatientCategory[] = ['Ortho', 'General'];
+export const PATIENT_STATUSES: PatientStatus[] = ['Active', 'Inactive'];
+
+export const IMPORT_FIELD_ALIASES: Record<ImportFieldKey, string[]> = {
+  patientId: [
+    'patient id',
+    'patientid',
+    'id',
+    'reg no',
+    'reg number',
+    'registration number',
+    'registration no',
+    'record id',
+    'file no',
+    'file number',
+    'chart no',
+    'pat id',
+    'mrn',
+  ],
+  patientName: [
+    'patient name',
+    'patientname',
+    'name',
+    'full name',
+    'fullname',
+    'patient',
+  ],
+  category: [
+    'category',
+    'type',
+    'patient type',
+    'patient category',
+    'dept',
+    'department',
+  ],
+  phone1: [
+    'phone 1',
+    'phone1',
+    'phone',
+    'mobile',
+    'contact',
+    'primary phone',
+    'primary number',
+    'phone number',
+    'mobile number',
+    'cell',
+    'tel',
+    'telephone',
+    'contact number',
+    'whatsapp',
+  ],
+  phone2: [
+    'phone 2',
+    'phone2',
+    'secondary phone',
+    'second phone',
+    'mobile 2',
+    'alternate number',
+    'phone no 2',
+    'contact 2',
+  ],
+  phone3: [
+    'phone 3',
+    'phone3',
+    'alternate phone',
+    'third phone',
+    'mobile 3',
+    'other phone',
+    'phone no 3',
+    'contact 3',
+  ],
+  additionalPhones: [
+    'additional phone numbers',
+    'additional phones',
+    'other phone numbers',
+    'extra phones',
+    'more phones',
+    'additional contact',
+  ],
+  status: [
+    'status',
+    'patient status',
+    'state',
+    'active',
+    'active/inactive',
+  ],
+};
+
+function normalizeHeader(h: string): string {
+  return h
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function autoMapImportHeaders(headers: string[]): ImportColumnMapping {
+  const mapping: ImportColumnMapping = {
+    patientId: '',
+    patientName: '',
+    category: '',
+    phone1: '',
+    phone2: '',
+    phone3: '',
+    additionalPhones: '',
+    status: '',
+  };
+  const used = new Set<string>();
+  const normalizedPairs = headers.map((raw) => ({ raw, norm: normalizeHeader(raw) }));
+
+  // Pass 1: exact alias matches in priority order
+  (Object.keys(IMPORT_FIELD_ALIASES) as ImportFieldKey[]).forEach((field) => {
+    const aliases = IMPORT_FIELD_ALIASES[field];
+    for (const alias of aliases) {
+      const match = normalizedPairs.find((p) => !used.has(p.raw) && p.norm === alias);
+      if (match) {
+        mapping[field] = match.raw;
+        used.add(match.raw);
+        return;
+      }
+    }
+  });
+
+  // Pass 2: substring matches for unmapped fields
+  (Object.keys(IMPORT_FIELD_ALIASES) as ImportFieldKey[]).forEach((field) => {
+    if (mapping[field]) return;
+    const aliases = IMPORT_FIELD_ALIASES[field];
+    for (const alias of aliases) {
+      if (alias.length < 4) continue;
+      const match = normalizedPairs.find((p) => !used.has(p.raw) && p.norm.includes(alias));
+      if (match) {
+        mapping[field] = match.raw;
+        used.add(match.raw);
+        return;
+      }
+    }
+  });
+
+  return mapping;
+}
+
+/**
+ * Normalizes a phone string while strictly preserving leading zeros and leading '+'.
+ * Also unwraps Excel formula text literals like ="03001234567" or leading apostrophes.
+ */
+export function normalizePhoneText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  let str = String(value).trim();
+  if (!str) return '';
+  // Strip Excel CSV formula wrapper ="03001234567"
+  if (str.startsWith('="') && str.endsWith('"')) {
+    str = str.slice(2, -1).trim();
+  }
+  // Strip leading spreadsheet text apostrophe
+  if (str.startsWith("'")) {
+    str = str.slice(1).trim();
+  }
+  // Reject obvious scientific notation if somehow produced (keep raw digits otherwise)
+  return str.replace(/\s+/g, ' ').trim();
+}
+
+export function isValidPhoneFormat(phone: string): boolean {
+  if (!phone) return true; // empty optional phones are valid; required check happens separately
+  // Allow digits, +, -, spaces, parentheses; must contain 7-15 digits
+  if (!/^[+]?[0-9()\-\s.]+$/.test(phone)) return false;
+  const digits = phone.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+export function normalizeCategory(
+  raw: string,
+  manualOverrides?: Record<string, PatientCategory>
+): PatientCategory | null {
+  const cleaned = (raw || '').trim();
+  if (!cleaned) return null;
+  if (manualOverrides && manualOverrides[cleaned]) {
+    return manualOverrides[cleaned];
+  }
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === 'ortho' ||
+    lower === 'orthodontic' ||
+    lower === 'orthodontics' ||
+    lower === 'orthodontia' ||
+    lower === 'braces' ||
+    lower === 'aligners' ||
+    lower.startsWith('ortho')
+  ) {
+    return 'Ortho';
+  }
+  if (
+    lower === 'general' ||
+    lower === 'general dentistry' ||
+    lower === 'general patient' ||
+    lower === 'gen' ||
+    lower === 'gdp' ||
+    lower === 'dental' ||
+    lower === 'regular' ||
+    lower.startsWith('general')
+  ) {
+    return 'General';
+  }
+  return null;
+}
+
+export function normalizeStatus(raw: string): { status: PatientStatus; valid: boolean; missing: boolean } {
+  const cleaned = (raw || '').trim();
+  if (!cleaned) {
+    return { status: 'Active', valid: true, missing: true };
+  }
+  const lower = cleaned.toLowerCase();
+  if (['active', 'a', 'current', 'ongoing', 'yes', '1', 'open'].includes(lower)) {
+    return { status: 'Active', valid: true, missing: false };
+  }
+  if (['inactive', 'i', 'completed', 'finished', 'closed', 'no', '0', 'archived'].includes(lower)) {
+    return { status: 'Inactive', valid: true, missing: false };
+  }
+  return { status: 'Active', valid: false, missing: false };
+}
+
+export function extractPatientNumericSuffix(patientId: string): number {
+  const match = patientId.trim().match(/^PAT-(\d+)$/i);
+  if (!match) return 0;
+  return parseInt(match[1], 10) || 0;
+}
+
+export function formatPatientId(num: number): string {
+  return `PAT-${String(num).padStart(4, '0')}`;
+}
+
+export function generateNextPatientId(existingIds: Iterable<string>): string {
+  let maxNum = 0;
+  const used = new Set<string>();
+  for (const id of existingIds) {
+    const trimmed = id.trim();
+    if (!trimmed) continue;
+    used.add(trimmed.toUpperCase());
+    const n = extractPatientNumericSuffix(trimmed);
+    if (n > maxNum) maxNum = n;
+  }
+  let candidate = maxNum + 1;
+  while (used.has(formatPatientId(candidate).toUpperCase())) {
+    candidate += 1;
+  }
+  return formatPatientId(candidate);
+}
+
+/**
+ * Pure RFC-4180 CSV parser that keeps every cell strictly as a string
+ * (preserving leading zeros and '+' prefixes in phone numbers).
+ */
+export function parseCsvText(csvText: string): { headers: string[]; rows: RawImportRow[] } {
+  const text = csvText.replace(/^\uFEFF/, '');
+  const table: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(cell);
+        cell = '';
+      } else if (ch === '\r' && next === '\n') {
+        row.push(cell);
+        table.push(row);
+        row = [];
+        cell = '';
+        i += 1;
+      } else if (ch === '\n' || ch === '\r') {
+        row.push(cell);
+        table.push(row);
+        row = [];
+        cell = '';
+      } else {
+        cell += ch;
+      }
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    table.push(row);
+  }
+
+  const nonEmpty = table.filter((r) => r.some((c) => c.trim() !== ''));
+  if (nonEmpty.length === 0) {
+    return { headers: [], rows: [] };
+  }
+
+  const headers = nonEmpty[0].map((h, idx) => h.trim() || `Column ${idx + 1}`);
+  const rows: RawImportRow[] = nonEmpty.slice(1).map((r, i) => {
+    const rawObj: Record<string, string> = {};
+    headers.forEach((h, colIdx) => {
+      rawObj[h] = r[colIdx] !== undefined ? String(r[colIdx]) : '';
+    });
+    return { rowIndex: i + 2, raw: rawObj };
+  });
+
+  return { headers, rows };
+}
+
+export function validateImportRows(params: {
+  rawRows: RawImportRow[];
+  mapping: ImportColumnMapping;
+  existingPatients: Patient[];
+  categoryOverrides: Record<string, PatientCategory>;
+  duplicateResolution: DuplicateResolution;
+  rowActionOverrides?: Record<number, 'import' | 'update' | 'skip'>;
+}): ValidatedImportRow[] {
+  const {
+    rawRows,
+    mapping,
+    existingPatients,
+    categoryOverrides,
+    duplicateResolution,
+    rowActionOverrides = {},
+  } = params;
+
+  const existingById = new Map<string, Patient>();
+  const existingByPhone = new Map<string, Patient>();
+  const allReservedIds = new Set<string>();
+
+  for (const p of existingPatients) {
+    const key = p.patientId.trim().toUpperCase();
+    existingById.set(key, p);
+    allReservedIds.add(key);
+    for (const ph of [p.phone1, p.phone2, p.phone3]) {
+      const digits = ph.replace(/\D/g, '');
+      if (digits.length >= 7) existingByPhone.set(digits, p);
+    }
+  }
+
+  // First collect all explicitly provided IDs in the file so auto-generated IDs never collide with them
+  const fileIdCounts = new Map<string, number>();
+  for (const r of rawRows) {
+    const idVal = mapping.patientId ? (r.raw[mapping.patientId] || '').trim() : '';
+    if (idVal) {
+      const upper = idVal.toUpperCase();
+      allReservedIds.add(upper);
+      fileIdCounts.set(upper, (fileIdCounts.get(upper) || 0) + 1);
+    }
+  }
+
+  const seenFileIds = new Set<string>();
+  const validated: ValidatedImportRow[] = [];
+
+  for (const r of rawRows) {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+
+    const origId = mapping.patientId ? (r.raw[mapping.patientId] || '').trim() : '';
+    const patientName = mapping.patientName ? (r.raw[mapping.patientName] || '').trim() : '';
+    const rawCategory = mapping.category ? (r.raw[mapping.category] || '').trim() : '';
+    const phone1 = mapping.phone1 ? normalizePhoneText(r.raw[mapping.phone1]) : '';
+    const phone2 = mapping.phone2 ? normalizePhoneText(r.raw[mapping.phone2]) : '';
+    const phone3 = mapping.phone3 ? normalizePhoneText(r.raw[mapping.phone3]) : '';
+    const additionalPhones = mapping.additionalPhones
+      ? normalizePhoneText(r.raw[mapping.additionalPhones])
+      : '';
+    const rawStatus = mapping.status ? (r.raw[mapping.status] || '').trim() : '';
+
+    // Name check
+    if (!patientName) {
+      errors.push('Missing patient name');
+    }
+
+    // ID handling: preserve valid existing IDs; generate only when missing
+    let resolvedPatientId = origId;
+    let idWasGenerated = false;
+    let isDuplicateId = false;
+    let isDuplicateInFile = false;
+
+    if (!origId) {
+      resolvedPatientId = generateNextPatientId(allReservedIds);
+      allReservedIds.add(resolvedPatientId.toUpperCase());
+      idWasGenerated = true;
+      warnings.push('Missing ID — auto-generated ' + resolvedPatientId);
+    } else {
+      const upper = origId.toUpperCase();
+      if (existingById.has(upper)) {
+        isDuplicateId = true;
+      }
+      if (seenFileIds.has(upper)) {
+        isDuplicateInFile = true;
+        errors.push(`Duplicate Patient ID "${origId}" appears multiple times in file`);
+      }
+      seenFileIds.add(upper);
+    }
+
+    // Category mapping check (ONLY Ortho or General)
+    const category = normalizeCategory(rawCategory, categoryOverrides);
+    if (!rawCategory) {
+      errors.push('Missing category (select Ortho or General)');
+    } else if (!category) {
+      errors.push(`Unknown category "${rawCategory}" — map to Ortho or General`);
+    }
+
+    // Status normalization
+    const statusInfo = normalizeStatus(rawStatus);
+    if (!statusInfo.valid) {
+      warnings.push(`Unrecognized status "${rawStatus}" — defaulted to Active`);
+    } else if (statusInfo.missing) {
+      warnings.push('Missing status — defaulted to Active');
+    }
+
+    // Phone format checks
+    if (!phone1) {
+      warnings.push('Primary phone number is empty');
+    } else if (!isValidPhoneFormat(phone1)) {
+      errors.push(`Invalid Phone 1 format: "${phone1}"`);
+    }
+    if (phone2 && !isValidPhoneFormat(phone2)) {
+      errors.push(`Invalid Phone 2 format: "${phone2}"`);
+    }
+    if (phone3 && !isValidPhoneFormat(phone3)) {
+      errors.push(`Invalid Phone 3 format: "${phone3}"`);
+    }
+
+    // Possible duplicate match by phone + name (informational only — never auto-merges!)
+    let possibleDuplicateNamePhone: string | null = null;
+    if (!isDuplicateId && phone1) {
+      const digits = phone1.replace(/\D/g, '');
+      const phoneMatch = digits.length >= 7 ? existingByPhone.get(digits) : undefined;
+      if (phoneMatch) {
+        possibleDuplicateNamePhone = `Shares phone with ${phoneMatch.patientId} (${phoneMatch.patientName})`;
+        warnings.push(possibleDuplicateNamePhone);
+      }
+    }
+
+    // Determine default action
+    let action: 'import' | 'update' | 'skip' = 'import';
+    if (errors.length > 0) {
+      action = 'skip';
+    } else if (isDuplicateId) {
+      if (rowActionOverrides[r.rowIndex]) {
+        action = rowActionOverrides[r.rowIndex];
+      } else if (duplicateResolution === 'update') {
+        action = 'update';
+      } else {
+        action = 'skip';
+      }
+    }
+
+    validated.push({
+      rowIndex: r.rowIndex,
+      originalPatientId: origId,
+      resolvedPatientId,
+      idWasGenerated,
+      patientName,
+      rawCategory,
+      category,
+      phone1,
+      phone2,
+      phone3,
+      additionalPhones,
+      rawStatus,
+      status: statusInfo.status,
+      errors,
+      warnings,
+      isDuplicateId,
+      isDuplicateInFile,
+      possibleDuplicateNamePhone,
+      action,
+      raw: r.raw,
+    });
+  }
+
+  return validated;
+}
+
+export function summarizeImport(rows: ValidatedImportRow[]): ImportSummary {
+  let valid = 0;
+  let invalid = 0;
+  let duplicates = 0;
+  let toImport = 0;
+  let toUpdate = 0;
+  let toSkip = 0;
+
+  for (const r of rows) {
+    if (r.errors.length > 0) {
+      invalid += 1;
+    } else {
+      valid += 1;
+    }
+    if (r.isDuplicateId || r.isDuplicateInFile) {
+      duplicates += 1;
+    }
+    if (r.action === 'import') toImport += 1;
+    else if (r.action === 'update') toUpdate += 1;
+    else toSkip += 1;
+  }
+
+  return {
+    total: rows.length,
+    valid,
+    invalid,
+    duplicates,
+    toImport,
+    toUpdate,
+    toSkip,
+  };
+}
+
+export function getUnmappedCategories(
+  rawRows: RawImportRow[],
+  categoryColumn: string,
+  overrides: Record<string, PatientCategory>
+): string[] {
+  if (!categoryColumn) return [];
+  const unknown = new Set<string>();
+  for (const r of rawRows) {
+    const raw = (r.raw[categoryColumn] || '').trim();
+    if (!raw) continue;
+    if (!normalizeCategory(raw, overrides)) {
+      unknown.add(raw);
+    }
+  }
+  return Array.from(unknown).sort();
+}
+
+export function getAllPatientPhones(patient: Patient): string[] {
+  const list: string[] = [];
+  if (patient.phone1) list.push(patient.phone1);
+  if (patient.phone2) list.push(patient.phone2);
+  if (patient.phone3) list.push(patient.phone3);
+  if (patient.additionalPhones) {
+    patient.additionalPhones
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .forEach((p) => list.push(p));
+  }
+  return list;
+}
+
+export function matchesPatientSearch(patient: Patient, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (patient.patientId.toLowerCase().includes(q)) return true;
+  if (patient.patientName.toLowerCase().includes(q)) return true;
+  const qDigits = q.replace(/\D/g, '');
+  const phones = getAllPatientPhones(patient);
+  return phones.some((ph) => {
+    if (ph.toLowerCase().includes(q)) return true;
+    if (qDigits.length >= 3 && ph.replace(/\D/g, '').includes(qDigits)) return true;
+    return false;
+  });
+}
+
+function escapeCsvCell(val: string): string {
+  const str = String(val ?? '');
+  if (str.includes('"') || str.includes(',') || str.includes('\n') || str.includes('\r')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function buildErrorReportCsv(rows: ValidatedImportRow[]): string {
+  const rejected = rows.filter((r) => r.errors.length > 0 || (r.isDuplicateId && r.action === 'skip'));
+  const headers = [
+    'Row',
+    'Patient ID',
+    'Patient Name',
+    'Category',
+    'Phone 1',
+    'Phone 2',
+    'Phone 3',
+    'Additional Phones',
+    'Status',
+    'Issue',
+  ];
+  const lines = [headers.map(escapeCsvCell).join(',')];
+  for (const r of rejected) {
+    const issue =
+      r.errors.length > 0
+        ? r.errors.join('; ')
+        : 'Skipped duplicate Patient ID';
+    lines.push(
+      [
+        String(r.rowIndex),
+        r.originalPatientId || r.resolvedPatientId,
+        r.patientName,
+        r.rawCategory,
+        r.phone1,
+        r.phone2,
+        r.phone3,
+        r.additionalPhones,
+        r.rawStatus || r.status,
+        issue,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  return lines.join('\r\n');
+}
+
+export function buildPatientsBackupCsv(patients: Patient[]): string {
+  const headers = [
+    'Patient ID',
+    'Patient Name',
+    'Category',
+    'Phone 1',
+    'Phone 2',
+    'Phone 3',
+    'Additional Phone Numbers',
+    'Status',
+    'Added Date',
+    'Updated Date',
+  ];
+  const lines = [headers.map(escapeCsvCell).join(',')];
+  for (const p of patients) {
+    lines.push(
+      [
+        p.patientId,
+        p.patientName,
+        p.category,
+        p.phone1,
+        p.phone2,
+        p.phone3,
+        p.additionalPhones,
+        p.status,
+        p.addedDate,
+        p.updatedDate,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  return lines.join('\r\n');
+}
