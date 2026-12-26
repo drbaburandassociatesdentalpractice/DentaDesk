@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { FileSpreadsheet, FolderOpen, LogOut, Plus } from 'lucide-react';
+import { FileSpreadsheet, FolderOpen, LogOut, Plus, RefreshCw } from 'lucide-react';
 import { clinicApi, type DriveSpreadsheetItem } from '../services/api';
 
 interface SpreadsheetSetupScreenProps {
   userEmail: string;
   onCreateNew: (timeZone: string) => Promise<void>;
   onConnectExisting: (spreadsheetId: string, timeZone: string) => Promise<void>;
+  onRetrySearch?: () => void;
   onLogout: () => void;
   busy: boolean;
   error: string | null;
@@ -15,6 +16,7 @@ export const SpreadsheetSetupScreen: React.FC<SpreadsheetSetupScreenProps> = ({
   userEmail,
   onCreateNew,
   onConnectExisting,
+  onRetrySearch,
   onLogout,
   busy,
   error,
@@ -83,9 +85,9 @@ export const SpreadsheetSetupScreen: React.FC<SpreadsheetSetupScreenProps> = ({
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-600">
             No <strong className="font-semibold text-slate-900">PATIENT MANAGEMENT SYSTEM</strong>{' '}
-            spreadsheet was found in your Google Drive yet. Create it automatically with all
-            required tabs (Patients, Appointments, Doctors, Settings, Notifications, and Users),
-            or connect an existing spreadsheet.
+            spreadsheet was found in your Google Drive yet. Create it once or connect an existing
+            spreadsheet—after that, DentaDesk will open it automatically every time you sign in
+            with this Google account.
           </p>
 
           <div className="mt-6">
@@ -130,6 +132,17 @@ export const SpreadsheetSetupScreen: React.FC<SpreadsheetSetupScreenProps> = ({
               <FolderOpen className="h-4 w-4" />
               Connect existing spreadsheet
             </button>
+            {onRetrySearch && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onRetrySearch}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <RefreshCw className="h-4 w-4" />
+                Check Drive again
+              </button>
+            )}
           </div>
 
           {showPicker && (

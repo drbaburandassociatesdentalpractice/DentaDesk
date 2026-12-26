@@ -1,10 +1,11 @@
 {
+  "version": 2,
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index"
+      "destination": "/api/index.js"
     },
     {
       "source": "/((?!api/|assets/|icon\\.svg|pwa-.*\\.png|apple-touch-icon\\.png|manifest\\.webmanifest|sw\\.js|workbox-.*).*)",

@@ -196,6 +196,8 @@ export async function listDriveSpreadsheets(
     pageSize: '50',
     orderBy: 'modifiedTime desc',
     fields: 'files(id,name,modifiedTime)',
+    includeItemsFromAllDrives: 'true',
+    supportsAllDrives: 'true',
   });
   const res = await googleFetch<{ files?: DriveSpreadsheetSummary[] }>(
     `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
@@ -204,12 +206,40 @@ export async function listDriveSpreadsheets(
   return res.files || [];
 }
 
+const REQUIRED_SCHEMA_TABS = [
+  SHEET_TABS.PATIENTS,
+  SHEET_TABS.APPOINTMENTS,
+  SHEET_TABS.DOCTORS,
+  SHEET_TABS.SETTINGS,
+];
+
 export async function findPrimaryClinicSpreadsheet(
   accessToken: string
 ): Promise<DriveSpreadsheetSummary | null> {
-  const matches = await listDriveSpreadsheets(accessToken, SPREADSHEET_TITLE);
-  const exact = matches.find((f) => f.name.trim().toUpperCase() === SPREADSHEET_TITLE);
-  return exact || null;
+  // 1. Prefer exact title match (most recently modified first)
+  const namedMatches = await listDriveSpreadsheets(accessToken, SPREADSHEET_TITLE);
+  const exact = namedMatches.find((f) => f.name.trim().toUpperCase() === SPREADSHEET_TITLE);
+  if (exact) return exact;
+
+  // 2. Fallback to partial title match containing "PATIENT MANAGEMENT SYSTEM"
+  if (namedMatches.length > 0) return namedMatches[0];
+
+  // 3. Fallback to scanning the user's most recently modified spreadsheets for DentaDesk tabs
+  const recent = await listDriveSpreadsheets(accessToken);
+  const candidates = recent.slice(0, 8);
+  for (const file of candidates) {
+    try {
+      const meta = await getSpreadsheetMetadata(accessToken, file.id);
+      const tabSet = new Set(meta.sheets.map((s) => s.properties.title.trim().toUpperCase()));
+      if (REQUIRED_SCHEMA_TABS.every((tab) => tabSet.has(tab))) {
+        return file;
+      }
+    } catch {
+      // Skip spreadsheets the user cannot inspect
+    }
+  }
+
+  return null;
 }
 
 export async function getSpreadsheetMetadata(accessToken: string, spreadsheetId: string) {

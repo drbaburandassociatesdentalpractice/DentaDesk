@@ -13,7 +13,9 @@ import type {
   UserRecord,
   UserRole,
 } from '../types';
+import { GoogleApiError } from '../../server/googleWorkspace';
 import { getAccessToken } from './auth';
+import { directWorkspaceApi } from './workspaceDirect';
 
 export class ApiError extends Error {
   status: number;
@@ -23,10 +25,14 @@ export class ApiError extends Error {
   }
 }
 
-async function apiFetch<T>(
+// Tracks whether the hosting environment lacks /api/* backend routes (e.g. static Vercel deploy).
+let useDirectWorkspace = false;
+
+async function withFallback<T>(
   path: string,
-  options: RequestInit = {},
-  spreadsheetId?: string
+  options: RequestInit,
+  spreadsheetId: string | undefined,
+  fallback: () => Promise<T>
 ): Promise<T> {
   const token = getAccessToken();
   if (!token) {
@@ -34,6 +40,17 @@ async function apiFetch<T>(
   }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new ApiError(0, 'You are offline. Changes cannot be saved until connection is restored.');
+  }
+
+  if (useDirectWorkspace) {
+    try {
+      return await fallback();
+    } catch (err) {
+      if (err instanceof GoogleApiError) {
+        throw new ApiError(err.status, err.message);
+      }
+      throw err;
+    }
   }
 
   const headers: Record<string, string> = {
@@ -52,6 +69,20 @@ async function apiFetch<T>(
     json = text ? JSON.parse(text) : null;
   } catch {
     json = null;
+  }
+
+  // Only fall back to direct Google Workspace API when the host itself returns a non-JSON 404
+  // (meaning no /api/* serverless handler is deployed on this host), never for real Express errors.
+  if (res.status === 404 && !json?.error) {
+    useDirectWorkspace = true;
+    try {
+      return await fallback();
+    } catch (err) {
+      if (err instanceof GoogleApiError) {
+        throw new ApiError(err.status, err.message);
+      }
+      throw err;
+    }
   }
 
   if (!res.ok) {
@@ -76,43 +107,65 @@ export interface DriveSpreadsheetItem {
 export const clinicApi = {
   bootstrap(spreadsheetId?: string) {
     const q = spreadsheetId ? `?spreadsheetId=${encodeURIComponent(spreadsheetId)}` : '';
-    return apiFetch<{
+    return withFallback<{
       user: { email: string; name: string; picture?: string };
       spreadsheet: { id: string; name: string } | null;
       calendars: CalendarOption[];
-    }>(`/api/workspace/bootstrap${q}`);
+    }>(`/api/workspace/bootstrap${q}`, {}, undefined, () =>
+      directWorkspaceApi.bootstrap(spreadsheetId)
+    );
   },
 
   initSpreadsheet(params: { spreadsheetId?: string; timeZone: string }) {
-    return apiFetch<ClinicDataBundle>('/api/workspace/init-spreadsheet', {
-      method: 'POST',
-      body: JSON.stringify(params),
-    });
+    return withFallback<ClinicDataBundle>(
+      '/api/workspace/init-spreadsheet',
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+      },
+      undefined,
+      () => directWorkspaceApi.initSpreadsheet(params)
+    );
   },
 
   fetchAllData(spreadsheetId: string) {
-    return apiFetch<ClinicDataBundle>('/api/clinic/data', {}, spreadsheetId);
+    return withFallback<ClinicDataBundle>('/api/clinic/data', {}, spreadsheetId, () =>
+      directWorkspaceApi.fetchAllData(spreadsheetId)
+    );
   },
 
   listDriveSpreadsheets(query?: string) {
     const q = query ? `?q=${encodeURIComponent(query)}` : '';
-    return apiFetch<{ files: DriveSpreadsheetItem[] }>(`/api/drive/spreadsheets${q}`);
+    return withFallback<{ files: DriveSpreadsheetItem[] }>(
+      `/api/drive/spreadsheets${q}`,
+      {},
+      undefined,
+      () => directWorkspaceApi.listDriveSpreadsheets(query)
+    );
   },
 
   getSpreadsheetTabs(spreadsheetId: string) {
-    return apiFetch<{ spreadsheetId: string; title: string; tabs: string[] }>(
-      `/api/drive/spreadsheets/${encodeURIComponent(spreadsheetId)}/tabs`
+    return withFallback<{ spreadsheetId: string; title: string; tabs: string[] }>(
+      `/api/drive/spreadsheets/${encodeURIComponent(spreadsheetId)}/tabs`,
+      {},
+      undefined,
+      () => directWorkspaceApi.getSpreadsheetTabs(spreadsheetId)
     );
   },
 
   readSpreadsheetTabValues(spreadsheetId: string, tab: string) {
-    return apiFetch<{ values: string[][] }>(
-      `/api/drive/spreadsheets/${encodeURIComponent(spreadsheetId)}/values?tab=${encodeURIComponent(tab)}`
+    return withFallback<{ values: string[][] }>(
+      `/api/drive/spreadsheets/${encodeURIComponent(spreadsheetId)}/values?tab=${encodeURIComponent(tab)}`,
+      {},
+      undefined,
+      () => directWorkspaceApi.readSpreadsheetTabValues(spreadsheetId, tab)
     );
   },
 
   listCalendars() {
-    return apiFetch<{ calendars: CalendarOption[] }>('/api/calendar/list');
+    return withFallback<{ calendars: CalendarOption[] }>('/api/calendar/list', {}, undefined, () =>
+      directWorkspaceApi.listCalendars()
+    );
   },
 
   createPatient(
@@ -128,10 +181,11 @@ export const clinicApi = {
       status: PatientStatus;
     }
   ) {
-    return apiFetch<{ patient: Patient }>(
+    return withFallback<{ patient: Patient }>(
       '/api/patients',
       { method: 'POST', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.createPatient(spreadsheetId, payload)
     );
   },
 
@@ -140,10 +194,11 @@ export const clinicApi = {
     patientId: string,
     payload: Partial<Omit<Patient, 'patientId' | 'addedDate' | 'updatedDate'>>
   ) {
-    return apiFetch<{ patient: Patient }>(
+    return withFallback<{ patient: Patient }>(
       `/api/patients/${encodeURIComponent(patientId)}`,
       { method: 'PUT', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.updatePatient(spreadsheetId, patientId, payload)
     );
   },
 
@@ -161,7 +216,7 @@ export const clinicApi = {
       action: 'import' | 'update';
     }>
   ) {
-    return apiFetch<{
+    return withFallback<{
       importedCount: number;
       updatedCount: number;
       skippedCount: number;
@@ -169,15 +224,17 @@ export const clinicApi = {
     }>(
       '/api/patients/bulk-import',
       { method: 'POST', body: JSON.stringify({ records }) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.bulkImportPatients(spreadsheetId, records)
     );
   },
 
   createDoctor(spreadsheetId: string, payload: { doctorName: string; status: DoctorStatus }) {
-    return apiFetch<{ doctor: Doctor }>(
+    return withFallback<{ doctor: Doctor }>(
       '/api/doctors',
       { method: 'POST', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.createDoctor(spreadsheetId, payload)
     );
   },
 
@@ -186,10 +243,11 @@ export const clinicApi = {
     doctorId: string,
     payload: { doctorName?: string; status?: DoctorStatus }
   ) {
-    return apiFetch<{ doctor: Doctor }>(
+    return withFallback<{ doctor: Doctor }>(
       `/api/doctors/${encodeURIComponent(doctorId)}`,
       { method: 'PUT', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.updateDoctor(spreadsheetId, doctorId, payload)
     );
   },
 
@@ -204,10 +262,11 @@ export const clinicApi = {
       notes: string;
     }
   ) {
-    return apiFetch<{ appointment: Appointment; calendarWarning: string | null }>(
+    return withFallback<{ appointment: Appointment; calendarWarning: string | null }>(
       '/api/appointments',
       { method: 'POST', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.createAppointment(spreadsheetId, payload)
     );
   },
 
@@ -223,10 +282,11 @@ export const clinicApi = {
       notes?: string;
     }
   ) {
-    return apiFetch<{ appointment: Appointment; calendarWarning: string | null }>(
+    return withFallback<{ appointment: Appointment; calendarWarning: string | null }>(
       `/api/appointments/${encodeURIComponent(appointmentId)}`,
       { method: 'PUT', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.updateAppointment(spreadsheetId, appointmentId, payload)
     );
   },
 
@@ -241,24 +301,30 @@ export const clinicApi = {
       notes?: string;
     }
   ) {
-    return apiFetch<{
+    return withFallback<{
       originalAppointment: Appointment;
       newAppointment: Appointment;
       calendarWarning: string | null;
     }>(
       `/api/appointments/${encodeURIComponent(appointmentId)}/reschedule`,
       { method: 'POST', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.rescheduleAppointment(spreadsheetId, appointmentId, payload)
     );
   },
 
   checkAlerts(spreadsheetId: string) {
-    return apiFetch<{
+    return withFallback<{
       newlyMissedCount: number;
       newAlerts: NotificationRecord[];
       appointments: Appointment[];
       notifications: NotificationRecord[];
-    }>('/api/alerts/check', { method: 'POST', body: JSON.stringify({}) }, spreadsheetId);
+    }>(
+      '/api/alerts/check',
+      { method: 'POST', body: JSON.stringify({}) },
+      spreadsheetId,
+      () => directWorkspaceApi.checkAlerts(spreadsheetId)
+    );
   },
 
   updateNotification(
@@ -266,34 +332,42 @@ export const clinicApi = {
     notificationId: string,
     payload: { read?: boolean; dismissed?: boolean }
   ) {
-    return apiFetch<{ notification: NotificationRecord }>(
+    return withFallback<{ notification: NotificationRecord }>(
       `/api/notifications/${encodeURIComponent(notificationId)}`,
       { method: 'PUT', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.updateNotification(spreadsheetId, notificationId, payload)
     );
   },
 
   markAllNotificationsRead(spreadsheetId: string) {
-    return apiFetch<{ notifications: NotificationRecord[] }>(
+    return withFallback<{ notifications: NotificationRecord[] }>(
       '/api/notifications/mark-all-read',
       { method: 'POST', body: JSON.stringify({}) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.markAllNotificationsRead(spreadsheetId)
     );
   },
 
   syncCalendar(spreadsheetId: string) {
-    return apiFetch<{
+    return withFallback<{
       syncedChanges: number;
       settings: AppSettings;
       appointments: Appointment[];
-    }>('/api/calendar/sync', { method: 'POST', body: JSON.stringify({}) }, spreadsheetId);
+    }>(
+      '/api/calendar/sync',
+      { method: 'POST', body: JSON.stringify({}) },
+      spreadsheetId,
+      () => directWorkspaceApi.syncCalendar(spreadsheetId)
+    );
   },
 
   updateSettings(spreadsheetId: string, payload: Partial<AppSettings>) {
-    return apiFetch<{ settings: AppSettings }>(
+    return withFallback<{ settings: AppSettings }>(
       '/api/settings',
       { method: 'PUT', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.updateSettings(spreadsheetId, payload)
     );
   },
 
@@ -301,10 +375,11 @@ export const clinicApi = {
     spreadsheetId: string,
     payload: { email: string; name: string; role: UserRole }
   ) {
-    return apiFetch<{ user: UserRecord }>(
+    return withFallback<{ user: UserRecord }>(
       '/api/users',
       { method: 'POST', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.addUser(spreadsheetId, payload)
     );
   },
 
@@ -313,10 +388,11 @@ export const clinicApi = {
     userId: string,
     payload: { name?: string; role?: UserRole; status?: UserAccountStatus }
   ) {
-    return apiFetch<{ user: UserRecord }>(
+    return withFallback<{ user: UserRecord }>(
       `/api/users/${encodeURIComponent(userId)}`,
       { method: 'PUT', body: JSON.stringify(payload) },
-      spreadsheetId
+      spreadsheetId,
+      () => directWorkspaceApi.updateUser(spreadsheetId, userId, payload)
     );
   },
 };

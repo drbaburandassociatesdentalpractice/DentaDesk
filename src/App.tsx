@@ -54,6 +54,23 @@ import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 const LAST_SPREADSHEET_KEY = 'dentadesk_last_spreadsheet_id';
+const getAccountSpreadsheetKey = (email?: string | null) =>
+  email ? `dentadesk_sheet_id_${email.trim().toLowerCase()}` : LAST_SPREADSHEET_KEY;
+const readRememberedSpreadsheetId = (email?: string | null): string | undefined => {
+  if (typeof localStorage === 'undefined') return undefined;
+  return (
+    (email ? localStorage.getItem(getAccountSpreadsheetKey(email)) : null) ||
+    localStorage.getItem(LAST_SPREADSHEET_KEY) ||
+    undefined
+  );
+};
+const saveRememberedSpreadsheetId = (spreadsheetId: string, email?: string | null) => {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.setItem(LAST_SPREADSHEET_KEY, spreadsheetId);
+  if (email) {
+    localStorage.setItem(getAccountSpreadsheetKey(email), spreadsheetId);
+  }
+};
 
 interface ConfirmState {
   title: string;
@@ -78,6 +95,7 @@ export default function App() {
   const [bootstrapping, setBootstrapping] = useState(false);
   const [spreadsheetId, setSpreadsheetId] = useState<string | null>(null);
   const [needsSpreadsheetSetup, setNeedsSpreadsheetSetup] = useState(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [calendars, setCalendars] = useState<CalendarOption[]>([]);
@@ -129,11 +147,13 @@ export default function App() {
   );
 
   // Bootstrap connected spreadsheet after sign-in
-  const bootstrapWorkspace = useCallback(async () => {
+  const bootstrapWorkspace = useCallback(async (emailOverride?: string | null) => {
     setBootstrapping(true);
     setSetupError(null);
+    setConnectionError(null);
     try {
-      const rememberedId = localStorage.getItem(LAST_SPREADSHEET_KEY) || undefined;
+      const accountEmail = emailOverride ?? user?.email ?? null;
+      const rememberedId = readRememberedSpreadsheetId(accountEmail);
       const boot = await clinicApi.bootstrap(rememberedId);
       setCalendars(boot.calendars || []);
 
@@ -144,7 +164,7 @@ export default function App() {
         return;
       }
 
-      localStorage.setItem(LAST_SPREADSHEET_KEY, boot.spreadsheet.id);
+      saveRememberedSpreadsheetId(boot.spreadsheet.id, boot.user?.email || accountEmail);
       setSpreadsheetId(boot.spreadsheet.id);
       setNeedsSpreadsheetSetup(false);
       setLoadingData(true);
@@ -156,14 +176,18 @@ export default function App() {
         setNeedsAuth(true);
         setAuthNotice('Please sign in with Google to reconnect your clinic database.');
       } else {
-        setSetupError(err instanceof Error ? err.message : 'Unable to connect to Google Workspace.');
-        setNeedsSpreadsheetSetup(true);
+        setNeedsSpreadsheetSetup(false);
+        setConnectionError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to open your Google Sheets database. Please retry.'
+        );
       }
     } finally {
       setBootstrapping(false);
       setLoadingData(false);
     }
-  }, []);
+  }, [user?.email]);
 
   // Auth listener
   useEffect(() => {
@@ -172,13 +196,14 @@ export default function App() {
         setUser(signedInUser);
         setNeedsAuth(false);
         setIsCheckingAuth(false);
-        void bootstrapWorkspace();
+        void bootstrapWorkspace(signedInUser.email);
       },
       () => {
         setUser(null);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
         setClinicData(null);
+        setConnectionError(null);
       }
     );
     return unsubscribe;
@@ -191,7 +216,7 @@ export default function App() {
       const res = await googleSignIn();
       setUser(res.user);
       setNeedsAuth(false);
-      await bootstrapWorkspace();
+      await bootstrapWorkspace(res.user.email);
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -231,14 +256,16 @@ export default function App() {
     setClinicData(null);
     setSpreadsheetId(null);
     setNeedsSpreadsheetSetup(false);
+    setConnectionError(null);
   };
 
   const handleCreateSpreadsheet = async (timeZone: string) => {
     setSetupBusy(true);
     setSetupError(null);
+    setConnectionError(null);
     try {
       const data = await clinicApi.initSpreadsheet({ timeZone });
-      localStorage.setItem(LAST_SPREADSHEET_KEY, data.settings.spreadsheetId);
+      saveRememberedSpreadsheetId(data.settings.spreadsheetId, user?.email);
       setSpreadsheetId(data.settings.spreadsheetId);
       setClinicData(data);
       setNeedsSpreadsheetSetup(false);
@@ -253,9 +280,10 @@ export default function App() {
   const handleConnectExistingSpreadsheet = async (id: string, timeZone: string) => {
     setSetupBusy(true);
     setSetupError(null);
+    setConnectionError(null);
     try {
       const data = await clinicApi.initSpreadsheet({ spreadsheetId: id, timeZone });
-      localStorage.setItem(LAST_SPREADSHEET_KEY, data.settings.spreadsheetId);
+      saveRememberedSpreadsheetId(data.settings.spreadsheetId, user?.email);
       setSpreadsheetId(data.settings.spreadsheetId);
       setClinicData(data);
       setNeedsSpreadsheetSetup(false);
@@ -817,13 +845,66 @@ export default function App() {
     );
   }
 
-  // First-run Google Sheets setup
+  // Connection error state (never falsely prompt to create a new spreadsheet)
+  if (connectionError && !bootstrapping) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-6 py-12">
+        <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
+          <div className="flex items-center gap-2.5">
+            <img src="/icon.svg" alt="DentaDesk" className="h-8 w-8 rounded-lg" />
+            <span className="text-lg font-bold tracking-tight text-[#173782]">DentaDesk</span>
+          </div>
+          <h1 className="mt-5 text-xl font-bold text-slate-900">
+            Could not open your Google Sheet
+          </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Your existing spreadsheet was not modified. Check your internet connection and Google permissions, then try again.
+          </p>
+          <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 break-words">
+            {connectionError}
+          </div>
+          <div className="mt-6 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => void bootstrapWorkspace(user?.email)}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#173782] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#122b68] transition-colors"
+            >
+              <RefreshCw className="h-4 w-4" />
+              Retry connection
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConnectionError(null);
+                setSetupError(null);
+                setNeedsSpreadsheetSetup(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Select spreadsheet
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <LogOut className="h-4 w-4" />
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // First-run Google Sheets setup (only shown when no existing spreadsheet was found)
   if (needsSpreadsheetSetup) {
     return (
       <SpreadsheetSetupScreen
         userEmail={user?.email || ''}
         onCreateNew={handleCreateSpreadsheet}
         onConnectExisting={handleConnectExistingSpreadsheet}
+        onRetrySearch={() => void bootstrapWorkspace(user?.email)}
         onLogout={handleLogout}
         busy={setupBusy}
         error={setupError}
