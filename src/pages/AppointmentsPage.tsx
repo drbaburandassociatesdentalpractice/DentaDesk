@@ -1,11 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  Ban,
+  CalendarClock,
   CalendarPlus,
   ChevronLeft,
   ChevronRight,
+  Edit2,
+  Eye,
   RefreshCw,
   Search,
   Share2,
+  Trash2,
 } from 'lucide-react';
 import type {
   Appointment,
@@ -26,6 +32,7 @@ import {
 import { matchesPatientSearch } from '../utils/patientLogic';
 import { getCategoryColor, getDoctorColor } from '../utils/colorUtils';
 import { AppointmentStatusLabel, CategoryLabel, DoctorLabel } from '../components/StatusLabels';
+import { RowActionsMenu, type RowActionItem } from '../components/RowActionsMenu';
 
 export type AppointmentsViewTab = 'today' | 'tomorrow' | 'upcoming' | 'past' | 'missed' | 'calendar';
 
@@ -45,6 +52,7 @@ interface AppointmentsPageProps {
   onReschedule: (appt: Appointment) => void;
   onUpdateStatus: (appt: Appointment, status: Appointment['status']) => void;
   onRequestCancel: (appt: Appointment) => void;
+  onRequestDeleteAppointment?: (appt: Appointment) => void;
   onViewPatient: (patientId: string) => void;
 }
 
@@ -66,6 +74,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
   onReschedule,
   onUpdateStatus,
   onRequestCancel,
+  onRequestDeleteAppointment,
   onViewPatient,
 }) => {
   const canManage = userRole === 'Administrator' || userRole === 'Reception';
@@ -321,7 +330,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
             type="search"
             value={patientSearch}
             onChange={(e) => setPatientSearch(e.target.value)}
-            placeholder="Filter by ID, File No., name, or phone..."
+            placeholder="Filter by ID, Old ID, name, or phone..."
             aria-label="Filter appointments by patient"
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900"
           />
@@ -477,22 +486,66 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                       </div>
                       <div className="flex items-center gap-3">
                         <AppointmentStatusLabel status={a.status} />
-                        <button
-                          type="button"
-                          onClick={() => onEdit(a)}
-                          className="text-xs font-medium text-slate-600 hover:text-[#173782] hover:underline"
-                        >
-                          Edit / Note
-                        </button>
-                        {canManage && a.status === 'Upcoming' && (
-                          <button
-                            type="button"
-                            onClick={() => onReschedule(a)}
-                            className="text-xs font-medium text-[#173782] hover:underline"
-                          >
-                            Reschedule
-                          </button>
-                        )}
+                        {(() => {
+                          const menuItems: RowActionItem[] = [
+                            {
+                              label: a.status === 'Upcoming' ? 'Edit / Note' : 'View / Note',
+                              icon: <Edit2 className="h-3.5 w-3.5" />,
+                              onClick: () => onEdit(a),
+                            },
+                            {
+                              label: 'View Patient',
+                              icon: <Eye className="h-3.5 w-3.5" />,
+                              onClick: () => onViewPatient(a.patientId),
+                            },
+                          ];
+                          if (canManage && (a.status === 'Upcoming' || a.status === 'Missed')) {
+                            menuItems.push({
+                              label: 'Reschedule',
+                              icon: <CalendarClock className="h-3.5 w-3.5" />,
+                              onClick: () => onReschedule(a),
+                            });
+                          }
+                          if (canManage && a.status === 'Upcoming') {
+                            menuItems.push(
+                              {
+                                label: 'Mark Missed',
+                                icon: <AlertTriangle className="h-3.5 w-3.5" />,
+                                onClick: () => onUpdateStatus(a, 'Missed'),
+                              },
+                              {
+                                label: 'Cancel Appointment',
+                                icon: <Ban className="h-3.5 w-3.5" />,
+                                danger: true,
+                                dividerAbove: true,
+                                onClick: () => onRequestCancel(a),
+                              }
+                            );
+                          }
+                          if (canManage && onRequestDeleteAppointment) {
+                            menuItems.push({
+                              label: 'Move to Trash',
+                              icon: <Trash2 className="h-3.5 w-3.5" />,
+                              danger: true,
+                              dividerAbove: !(canManage && a.status === 'Upcoming'),
+                              onClick: () => onRequestDeleteAppointment(a),
+                            });
+                          }
+                          return (
+                            <RowActionsMenu
+                              ariaLabel={`Actions for ${a.patientName}`}
+                              primaryAction={
+                                a.status === 'Upcoming' || a.status === 'Missed'
+                                  ? {
+                                      label: 'Complete',
+                                      onClick: () => onUpdateStatus(a, 'Completed'),
+                                    }
+                                  : undefined
+                              }
+                              items={menuItems}
+                            />
+                          );
+                        })()}
                       </div>
                     </div>
                   );
@@ -692,7 +745,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                           <div className="text-xs font-mono text-slate-500 whitespace-nowrap">
                             {a.patientId}
                             {patient?.fileNumber && (
-                              <span className="text-slate-400"> · File #{patient.fileNumber}</span>
+                              <span className="text-slate-400"> · Old ID #{patient.fileNumber}</span>
                             )}
                           </div>
                           {a.notes && (
@@ -723,51 +776,70 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                           )}
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2.5 text-xs font-medium">
-                            {(a.status === 'Upcoming' || a.status === 'Missed') && (
-                              <button
-                                type="button"
-                                onClick={() => onUpdateStatus(a, 'Completed')}
-                                className="text-emerald-700 hover:underline"
-                              >
-                                Complete
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onEdit(a)}
-                              className="text-slate-700 hover:underline"
-                            >
-                              {a.status === 'Upcoming' ? 'Edit' : 'Note'}
-                            </button>
-                            {canManage && (a.status === 'Upcoming' || a.status === 'Missed') && (
-                              <button
-                                type="button"
-                                onClick={() => onReschedule(a)}
-                                className="text-[#173782] hover:underline"
-                              >
-                                Reschedule
-                              </button>
-                            )}
-                            {canManage && a.status === 'Upcoming' && (
-                              <button
-                                type="button"
-                                onClick={() => onUpdateStatus(a, 'Missed')}
-                                className="text-amber-700 hover:underline"
-                              >
-                                Missed
-                              </button>
-                            )}
-                            {canManage && a.status === 'Upcoming' && (
-                              <button
-                                type="button"
-                                onClick={() => onRequestCancel(a)}
-                                className="text-red-600 hover:underline"
-                              >
-                                Cancel
-                              </button>
-                            )}
-                          </div>
+                          {(() => {
+                            const menuItems: RowActionItem[] = [
+                              {
+                                label: a.status === 'Upcoming' ? 'Edit / Note' : 'View / Note',
+                                icon: <Edit2 className="h-3.5 w-3.5" />,
+                                onClick: () => onEdit(a),
+                              },
+                              {
+                                label: 'View Patient',
+                                icon: <Eye className="h-3.5 w-3.5" />,
+                                onClick: () => onViewPatient(a.patientId),
+                              },
+                            ];
+                            if (canManage && (a.status === 'Upcoming' || a.status === 'Missed')) {
+                              menuItems.push({
+                                label: 'Reschedule',
+                                icon: <CalendarClock className="h-3.5 w-3.5" />,
+                                onClick: () => onReschedule(a),
+                              });
+                            }
+                            if (canManage && a.status === 'Upcoming') {
+                              menuItems.push(
+                                {
+                                  label: 'Mark Missed',
+                                  icon: <AlertTriangle className="h-3.5 w-3.5" />,
+                                  onClick: () => onUpdateStatus(a, 'Missed'),
+                                },
+                                {
+                                  label: 'Cancel Appointment',
+                                  icon: <Ban className="h-3.5 w-3.5" />,
+                                  danger: true,
+                                  dividerAbove: true,
+                                  onClick: () => onRequestCancel(a),
+                                }
+                              );
+                            }
+                            if (canManage && onRequestDeleteAppointment) {
+                              menuItems.push({
+                                label: 'Move to Trash',
+                                icon: <Trash2 className="h-3.5 w-3.5" />,
+                                danger: true,
+                                dividerAbove: !(canManage && a.status === 'Upcoming'),
+                                onClick: () => onRequestDeleteAppointment(a),
+                              });
+                            }
+                            return (
+                              <RowActionsMenu
+                                ariaLabel={`Actions for ${a.patientName}`}
+                                primaryAction={
+                                  a.status === 'Upcoming' || a.status === 'Missed'
+                                    ? {
+                                        label: 'Complete',
+                                        onClick: () => onUpdateStatus(a, 'Completed'),
+                                      }
+                                    : {
+                                        label: 'Note',
+                                        variant: 'subtle',
+                                        onClick: () => onEdit(a),
+                                      }
+                                }
+                                items={menuItems}
+                              />
+                            );
+                          })()}
                         </td>
                       </tr>
                     );

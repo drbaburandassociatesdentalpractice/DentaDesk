@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Edit2, Plus, Trash2 } from 'lucide-react';
+import { Edit2, Plus, Power, Trash2 } from 'lucide-react';
 import type { Appointment, Doctor, DoctorStatus, UserRole } from '../types';
 import { getDoctorColor } from '../utils/colorUtils';
 import { PatientStatusLabel } from '../components/StatusLabels';
+import { RowActionsMenu } from '../components/RowActionsMenu';
 
 interface DoctorsPageProps {
   doctors: Doctor[];
@@ -174,34 +175,31 @@ export const DoctorsPage: React.FC<DoctorsPageProps> = ({
                       </td>
                       {isAdmin && (
                         <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-3 text-xs font-medium">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingId(d.doctorId);
-                                setEditingName(d.doctorName);
-                              }}
-                              className="inline-flex items-center gap-1 text-[#173782] hover:underline"
-                            >
-                              <Edit2 className="h-3.5 w-3.5" />
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onRequestToggleStatus(d)}
-                              className="text-slate-600 hover:text-slate-900 hover:underline"
-                            >
-                              {d.status === 'Active' ? 'Deactivate' : 'Reactivate'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onRequestDeleteDoctor(d)}
-                              className="inline-flex items-center gap-1 text-red-600 hover:text-red-700 hover:underline"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Delete
-                            </button>
-                          </div>
+                          <RowActionsMenu
+                            ariaLabel={`Actions for ${d.doctorName}`}
+                            items={[
+                              {
+                                label: 'Edit Name',
+                                icon: <Edit2 className="h-3.5 w-3.5" />,
+                                onClick: () => {
+                                  setEditingId(d.doctorId);
+                                  setEditingName(d.doctorName);
+                                },
+                              },
+                              {
+                                label: d.status === 'Active' ? 'Deactivate' : 'Reactivate',
+                                icon: <Power className="h-3.5 w-3.5" />,
+                                onClick: () => onRequestToggleStatus(d),
+                              },
+                              {
+                                label: 'Move to Trash',
+                                icon: <Trash2 className="h-3.5 w-3.5" />,
+                                danger: true,
+                                dividerAbove: true,
+                                onClick: () => onRequestDeleteDoctor(d),
+                              },
+                            ]}
+                          />
                         </td>
                       )}
                     </tr>

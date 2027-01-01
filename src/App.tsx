@@ -3,12 +3,14 @@ import type { User } from 'firebase/auth';
 import {
   Bell,
   CalendarDays,
+  Home,
   LayoutDashboard,
   LogOut,
   Menu,
   RefreshCw,
   Settings,
   Stethoscope,
+  Trash2,
   Users,
   WifiOff,
   X,
@@ -19,11 +21,13 @@ import type {
   ClinicDataBundle,
   Doctor,
   DoctorStatus,
+  Family,
   NotificationRecord,
   PageRoute,
   Patient,
   PatientCategory,
   PatientStatus,
+  TrashRecord,
   UserRecord,
   UserRole,
   VisitInactivityFilter,
@@ -47,12 +51,15 @@ import { BulkImportModal } from './components/BulkImportModal';
 import { AppointmentFormModal } from './components/AppointmentFormModal';
 import { AppointmentShareModal } from './components/AppointmentShareModal';
 import { PatientProfileModal } from './components/PatientProfileModal';
+import { SheetEditorModal, type EditableSheetTab } from './components/SheetEditorModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { DashboardPage } from './pages/DashboardPage';
 import { PatientsPage } from './pages/PatientsPage';
+import { FamiliesPage } from './pages/FamiliesPage';
 import { AppointmentsPage, type AppointmentsViewTab } from './pages/AppointmentsPage';
 import { DoctorsPage } from './pages/DoctorsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
+import { TrashPage } from './pages/TrashPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 const LAST_SPREADSHEET_KEY = 'dentadesk_last_spreadsheet_id';
@@ -129,6 +136,10 @@ export default function App() {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shareInitialDate, setShareInitialDate] = useState('');
   const [shareInitialDoctorId, setShareInitialDoctorId] = useState('All');
+
+  const [sheetEditorOpen, setSheetEditorOpen] = useState(false);
+  const [sheetEditorTab, setSheetEditorTab] = useState<EditableSheetTab>('PATIENTS');
+  const [focusedFamilyId, setFocusedFamilyId] = useState<string | null>(null);
 
   // Navigation filter handoffs from Dashboard stats
   const [patientNavFilter, setPatientNavFilter] = useState<{
@@ -440,6 +451,7 @@ export default function App() {
   const handleSavePatient = async (payload: {
     patientId?: string;
     fileNumber?: string;
+    familyId?: string;
     patientName: string;
     category: PatientCategory;
     phone1: string;
@@ -515,20 +527,20 @@ export default function App() {
     ).length;
     setConfirmChecked(true);
     setConfirmState({
-      title: `Delete ${patient.patientName} permanently?`,
+      title: `Move ${patient.patientName} to Trash?`,
       description:
-        'This permanently removes the patient record from Google Sheets. This action cannot be undone.',
+        'This removes the patient from your active list and stores them in Trash. You can restore them anytime until you permanently delete them from Trash.',
       details: [
-        `Patient ID: ${patient.patientId}${patient.fileNumber ? ` · File #${patient.fileNumber}` : ''}`,
+        `Patient ID: ${patient.patientId}${patient.fileNumber ? ` · Old ID #${patient.fileNumber}` : ''}`,
         `Category: ${patient.category}`,
         `Appointments linked: ${apptCount}`,
       ],
-      confirmLabel: 'Delete Patient',
+      confirmLabel: 'Move to Trash',
       variant: 'danger',
       checkboxLabel:
         apptCount > 0
-          ? `Also permanently delete this patient's ${apptCount} appointment(s), linked reminders, and Google Calendar events`
-          : 'Also delete any linked reminders and notes',
+          ? `Also move this patient's ${apptCount} appointment(s), reminders, and notes to Trash`
+          : 'Also archive any linked reminders and notes',
       checkboxDefault: true,
       onConfirm: async (deleteAppointments) => {
         if (!spreadsheetId) return;
@@ -552,6 +564,7 @@ export default function App() {
                 patientNotes: (prev.patientNotes || []).filter(
                   (n) => n.patientId.trim().toUpperCase() !== upper
                 ),
+                trash: [res.trashItem, ...(prev.trash || [])],
               }
             : prev
         );
@@ -561,35 +574,44 @@ export default function App() {
         showToast(
           'success',
           deleteAppointments && res.deletedAppointmentsCount > 0
-            ? `Deleted ${patient.patientName} and ${res.deletedAppointmentsCount} appointment(s).`
-            : `Deleted ${patient.patientName}.`
+            ? `Moved ${patient.patientName} and ${res.deletedAppointmentsCount} appointment(s) to Trash.`
+            : `Moved ${patient.patientName} to Trash. You can restore it anytime.`
         );
       },
     });
   };
 
-  const handleAddPatientNote = async (patientId: string, content: string) => {
+  const handleAddPatientNote = async (
+    patientId: string,
+    payload: {
+      content: string;
+      authorType: 'staff' | 'doctor';
+      authorName: string;
+      authorDoctorId?: string;
+    }
+  ) => {
     if (!spreadsheetId) return;
-    const res = await clinicApi.addPatientNote(spreadsheetId, patientId, content);
+    const res = await clinicApi.addPatientNote(spreadsheetId, patientId, payload);
     setClinicData((prev) =>
       prev ? { ...prev, patientNotes: [res.note, ...(prev.patientNotes || [])] } : prev
     );
-    showToast('success', 'Note posted with live timestamp.');
+    showToast('success', `Note posted by ${res.note.authorName}.`);
   };
 
   const handleDeletePatientNote = async (patientId: string, noteId: string) => {
     if (!spreadsheetId) return;
     try {
-      await clinicApi.deletePatientNote(spreadsheetId, patientId, noteId);
+      const res = await clinicApi.deletePatientNote(spreadsheetId, patientId, noteId);
       setClinicData((prev) =>
         prev
           ? {
               ...prev,
               patientNotes: (prev.patientNotes || []).filter((n) => n.noteId !== noteId),
+              trash: [res.trashItem, ...(prev.trash || [])],
             }
           : prev
       );
-      showToast('success', 'Note deleted.');
+      showToast('success', 'Note moved to Trash. You can restore it anytime.');
     } catch (err) {
       handleApiError(err, 'Failed to delete note.');
     }
@@ -716,6 +738,37 @@ export default function App() {
       variant: 'danger',
       onConfirm: async () => {
         await handleUpdateAppointmentStatus(appt, 'Cancelled');
+      },
+    });
+  };
+
+  const handleRequestDeleteAppointment = (appt: Appointment) => {
+    setConfirmState({
+      title: `Move appointment to Trash?`,
+      description:
+        'This moves the appointment to Trash where you can restore it anytime until permanently deleted.',
+      details: [
+        `Appointment ID: ${appt.appointmentId}`,
+        `Patient: ${appt.patientName} (${appt.patientId})`,
+        `Scheduled: ${appt.date} at ${appt.time}`,
+      ],
+      confirmLabel: 'Move to Trash',
+      variant: 'danger',
+      onConfirm: async () => {
+        if (!spreadsheetId) return;
+        const res = await clinicApi.deleteAppointment(spreadsheetId, appt.appointmentId);
+        setClinicData((prev) =>
+          prev
+            ? {
+                ...prev,
+                appointments: prev.appointments.filter(
+                  (a) => a.appointmentId !== appt.appointmentId
+                ),
+                trash: [res.trashItem, ...(prev.trash || [])],
+              }
+            : prev
+        );
+        showToast('success', `Moved ${appt.patientName}'s appointment to Trash.`);
       },
     });
   };
@@ -891,21 +944,227 @@ export default function App() {
       (a) => a.doctorId === doctor.doctorId
     ).length;
     setConfirmState({
-      title: `Delete ${doctor.doctorName} permanently?`,
+      title: `Move ${doctor.doctorName} to Trash?`,
       description:
-        'This removes the doctor from your Doctors sheet permanently. Existing past appointments will keep the doctor name text intact for your history.',
+        'This moves the doctor to Trash. You can restore them anytime until permanently deleted. Existing appointments keep the doctor name for history.',
       details: [`Doctor ID: ${doctor.doctorId}`, `Linked appointments: ${apptCount}`],
-      confirmLabel: 'Delete Doctor',
+      confirmLabel: 'Move to Trash',
       variant: 'danger',
       onConfirm: async () => {
         if (!spreadsheetId) return;
-        await clinicApi.deleteDoctor(spreadsheetId, doctor.doctorId);
+        const res = await clinicApi.deleteDoctor(spreadsheetId, doctor.doctorId);
         setClinicData((prev) =>
-          prev ? { ...prev, doctors: prev.doctors.filter((d) => d.doctorId !== doctor.doctorId) } : prev
+          prev
+            ? {
+                ...prev,
+                doctors: prev.doctors.filter((d) => d.doctorId !== doctor.doctorId),
+                trash: [res.trashItem, ...(prev.trash || [])],
+              }
+            : prev
         );
-        showToast('success', `Deleted ${doctor.doctorName}.`);
+        showToast('success', `Moved ${doctor.doctorName} to Trash.`);
       },
     });
+  };
+
+  // Family handlers
+  const handleCreateFamily = async (payload: {
+    familyName: string;
+    notes?: string;
+    memberIds?: string[];
+  }) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.createFamily(spreadsheetId, payload);
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              families: [...(prev.families || []), res.family],
+              patients: res.patients,
+            }
+          : prev
+      );
+      showToast('success', `Created family "${res.family.familyName}".`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleUpdateFamily = async (
+    familyId: string,
+    payload: { familyName?: string; notes?: string }
+  ) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.updateFamily(spreadsheetId, familyId, payload);
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              families: (prev.families || []).map((f) =>
+                f.familyId === familyId ? res.family : f
+              ),
+            }
+          : prev
+      );
+      showToast('success', `Updated family "${res.family.familyName}".`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRequestDeleteFamily = (family: Family, memberCount: number) => {
+    setConfirmState({
+      title: `Move "${family.familyName}" to Trash?`,
+      description:
+        memberCount > 0
+          ? `The ${memberCount} linked patient(s) will NOT be deleted — they will simply be unlinked from this family until you restore it.`
+          : 'This moves the family group to Trash where you can restore it anytime.',
+      details: [`Family ID: ${family.familyId}`, `Linked members: ${memberCount}`],
+      confirmLabel: 'Move to Trash',
+      variant: 'danger',
+      onConfirm: async () => {
+        if (!spreadsheetId) return;
+        const res = await clinicApi.deleteFamily(spreadsheetId, family.familyId);
+        setClinicData((prev) =>
+          prev
+            ? {
+                ...prev,
+                families: (prev.families || []).filter((f) => f.familyId !== family.familyId),
+                patients: res.patients,
+                trash: [res.trashItem, ...(prev.trash || [])],
+              }
+            : prev
+        );
+        showToast('success', `Moved family "${family.familyName}" to Trash.`);
+      },
+    });
+  };
+
+  const handleAddFamilyMember = async (familyId: string, patientId: string) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.addFamilyMember(spreadsheetId, familyId, patientId);
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              patients: prev.patients.map((p) =>
+                p.patientId === res.patient.patientId ? res.patient : p
+              ),
+            }
+          : prev
+      );
+      showToast('success', `Added ${res.patient.patientName} to family.`);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRemoveFamilyMember = async (familyId: string, patientId: string) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.removeFamilyMember(spreadsheetId, familyId, patientId);
+      setClinicData((prev) =>
+        prev
+          ? {
+              ...prev,
+              patients: prev.patients.map((p) =>
+                p.patientId === res.patient.patientId ? res.patient : p
+              ),
+            }
+          : prev
+      );
+      showToast('success', `Removed ${res.patient.patientName} from family.`);
+    } catch (err) {
+      handleApiError(err, 'Failed to remove family member.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleOpenFamily = (familyId: string) => {
+    setProfilePatientId(null);
+    setFocusedFamilyId(familyId);
+    setRoute('families');
+  };
+
+  // Trash / Restore handlers
+  const handleRestoreTrashItem = async (item: TrashRecord) => {
+    if (!spreadsheetId) return;
+    setActionBusy(true);
+    try {
+      const res = await clinicApi.restoreTrashItem(spreadsheetId, item.trashId);
+      const fresh = await clinicApi.fetchAllData(spreadsheetId);
+      setClinicData(fresh);
+      showToast('success', `Restored ${res.title}.`);
+    } catch (err) {
+      handleApiError(err, 'Failed to restore item.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleRequestPermanentDeleteTrash = (item: TrashRecord) => {
+    setConfirmState({
+      title: `Delete "${item.title}" permanently?`,
+      description:
+        'This permanently deletes this record from Trash and Google Sheets. It cannot be restored afterward.',
+      details: [`Type: ${item.itemType}`, `Original ID: ${item.originalId}`],
+      confirmLabel: 'Delete Permanently',
+      variant: 'danger',
+      onConfirm: async () => {
+        if (!spreadsheetId) return;
+        await clinicApi.deleteTrashItemPermanently(spreadsheetId, item.trashId);
+        setClinicData((prev) =>
+          prev
+            ? {
+                ...prev,
+                trash: (prev.trash || []).filter((t) => t.trashId !== item.trashId),
+              }
+            : prev
+        );
+        showToast('success', `Permanently deleted "${item.title}".`);
+      },
+    });
+  };
+
+  const handleRequestEmptyTrash = () => {
+    const count = (clinicData?.trash || []).length;
+    setConfirmState({
+      title: `Empty Trash (${count} item${count === 1 ? '' : 's'})?`,
+      description:
+        'Every item currently in Trash will be permanently deleted from Google Sheets. This action cannot be undone.',
+      confirmLabel: 'Empty Trash',
+      variant: 'danger',
+      onConfirm: async () => {
+        if (!spreadsheetId) return;
+        const res = await clinicApi.emptyTrash(spreadsheetId);
+        setClinicData((prev) => (prev ? { ...prev, trash: [] } : prev));
+        showToast('success', `Permanently cleared ${res.clearedCount} item(s) from Trash.`);
+      },
+    });
+  };
+
+  // In-app Sheet Editor save handler
+  const handleSaveSheetTab = async (tabName: EditableSheetTab, rows: any[]) => {
+    if (!spreadsheetId) return;
+    const res = await clinicApi.saveSheetTab(spreadsheetId, tabName, rows);
+    setClinicData((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        patients: res.patients ?? prev.patients,
+        doctors: res.doctors ?? prev.doctors,
+        appointments: res.appointments ?? prev.appointments,
+      };
+    });
+    showToast('success', `Saved ${res.count} row(s) to ${tabName} sheet.`);
   };
 
   // Settings & Users handlers
@@ -1057,15 +1316,17 @@ export default function App() {
   }
 
   const todayDateStr = getLocalDateString(new Date(), clinicData.settings.timeZone);
+  const trashCount = (clinicData.trash || []).length;
   const navItems: Array<{
     id: PageRoute;
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
-    badgeTone?: 'amber' | 'red';
+    badgeTone?: 'amber' | 'red' | 'slate';
   }> = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'patients', label: 'Patients', icon: Users },
+    { id: 'families', label: 'Families', icon: Home },
     {
       id: 'appointments',
       label: 'Appointments',
@@ -1080,6 +1341,13 @@ export default function App() {
       icon: Bell,
       badge: unreadMissedCount + unreadUpcomingCount > 0 ? unreadMissedCount + unreadUpcomingCount : undefined,
       badgeTone: unreadMissedCount > 0 ? 'red' : 'amber',
+    },
+    {
+      id: 'trash',
+      label: 'Trash',
+      icon: Trash2,
+      badge: trashCount > 0 ? trashCount : undefined,
+      badgeTone: 'slate',
     },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -1120,6 +1388,8 @@ export default function App() {
                   className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
                     item.badgeTone === 'red'
                       ? 'bg-red-600 text-white'
+                      : item.badgeTone === 'slate'
+                      ? 'bg-slate-200 text-slate-700'
                       : 'bg-amber-100 text-amber-800'
                   }`}
                 >
@@ -1293,6 +1563,7 @@ export default function App() {
                 setApptModalMode('reschedule');
                 setApptModalOpen(true);
               }}
+              onDeleteAppointment={handleRequestDeleteAppointment}
               onOpenNotifications={() => setRoute('notifications')}
               onShareToday={() => {
                 setShareInitialDate(todayDateStr);
@@ -1319,6 +1590,7 @@ export default function App() {
             <PatientsPage
               patients={clinicData.patients}
               appointments={clinicData.appointments}
+              families={clinicData.families || []}
               timeZone={clinicData.settings.timeZone}
               userRole={clinicData.currentUserRole}
               initialCategory={patientNavFilter.category}
@@ -1330,6 +1602,11 @@ export default function App() {
                 setPatientModalOpen(true);
               }}
               onImportPatients={() => setBulkImportOpen(true)}
+              onOpenSheetEditor={() => {
+                setSheetEditorTab('PATIENTS');
+                setSheetEditorOpen(true);
+              }}
+              onOpenFamily={handleOpenFamily}
               onEditPatient={(p) => {
                 setEditingPatient(p);
                 setPatientModalOpen(true);
@@ -1337,6 +1614,23 @@ export default function App() {
               onViewPatient={(pid) => setProfilePatientId(pid)}
               onToggleStatus={handleRequestTogglePatientStatus}
               onDeletePatient={handleRequestDeletePatient}
+            />
+          )}
+
+          {route === 'families' && (
+            <FamiliesPage
+              families={clinicData.families || []}
+              patients={clinicData.patients}
+              userRole={clinicData.currentUserRole}
+              busy={actionBusy}
+              focusedFamilyId={focusedFamilyId}
+              onClearFocus={() => setFocusedFamilyId(null)}
+              onCreateFamily={handleCreateFamily}
+              onUpdateFamily={handleUpdateFamily}
+              onRequestDeleteFamily={handleRequestDeleteFamily}
+              onAddMember={handleAddFamilyMember}
+              onRemoveMember={handleRemoveFamilyMember}
+              onViewPatient={(pid) => setProfilePatientId(pid)}
             />
           )}
 
@@ -1374,6 +1668,7 @@ export default function App() {
               }}
               onUpdateStatus={handleUpdateAppointmentStatus}
               onRequestCancel={handleRequestCancelAppointment}
+              onRequestDeleteAppointment={handleRequestDeleteAppointment}
               onViewPatient={(pid) => setProfilePatientId(pid)}
             />
           )}
@@ -1406,6 +1701,17 @@ export default function App() {
             />
           )}
 
+          {route === 'trash' && (
+            <TrashPage
+              trash={clinicData.trash || []}
+              userRole={clinicData.currentUserRole}
+              busy={actionBusy}
+              onRestoreItem={handleRestoreTrashItem}
+              onRequestPermanentDelete={handleRequestPermanentDeleteTrash}
+              onRequestEmptyTrash={handleRequestEmptyTrash}
+            />
+          )}
+
           {route === 'settings' && (
             <SettingsPage
               settings={clinicData.settings}
@@ -1421,6 +1727,10 @@ export default function App() {
               onReconnectSpreadsheet={() => {
                 setNeedsSpreadsheetSetup(true);
                 setSetupError(null);
+              }}
+              onOpenSheetEditor={() => {
+                setSheetEditorTab('PATIENTS');
+                setSheetEditorOpen(true);
               }}
               onRefreshCalendars={async () => {
                 const res = await clinicApi.listCalendars();
@@ -1447,6 +1757,9 @@ export default function App() {
         open={patientModalOpen}
         editingPatient={editingPatient}
         suggestedId={generateNextPatientId(clinicData.patients.map((p) => p.patientId))}
+        existingPatients={clinicData.patients}
+        families={clinicData.families || []}
+        trash={clinicData.trash || []}
         busy={actionBusy}
         onClose={() => {
           setPatientModalOpen(false);
@@ -1490,9 +1803,13 @@ export default function App() {
         patient={profilePatient}
         appointments={clinicData.appointments}
         doctors={clinicData.doctors}
+        families={clinicData.families || []}
+        allPatients={clinicData.patients}
         patientNotes={clinicData.patientNotes || []}
         timeZone={clinicData.settings.timeZone}
         userRole={clinicData.currentUserRole}
+        currentUserName={user?.displayName || user?.email || 'Clinic Staff'}
+        allowDoctorNotes={clinicData.settings.allowDoctorNotes !== false}
         busy={actionBusy}
         onClose={() => setProfilePatientId(null)}
         onEdit={(p) => {
@@ -1523,7 +1840,24 @@ export default function App() {
         }}
         onAddNote={handleAddPatientNote}
         onDeleteNote={handleDeletePatientNote}
+        onOpenFamily={handleOpenFamily}
       />
+
+      {spreadsheetId && (
+        <SheetEditorModal
+          open={sheetEditorOpen}
+          initialTab={sheetEditorTab}
+          spreadsheetId={spreadsheetId}
+          spreadsheetName={clinicData.settings.spreadsheetName}
+          patients={clinicData.patients}
+          doctors={clinicData.doctors}
+          appointments={clinicData.appointments}
+          families={clinicData.families || []}
+          userRole={clinicData.currentUserRole}
+          onClose={() => setSheetEditorOpen(false)}
+          onSaveTab={handleSaveSheetTab}
+        />
+      )}
 
       <AppointmentShareModal
         open={shareModalOpen}

@@ -3,14 +3,17 @@ import {
   ArrowUpDown,
   Download,
   Edit2,
-  Eye,
+  Power,
   Search,
+  Table2,
   Trash2,
   Upload,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import type {
   Appointment,
+  Family,
   Patient,
   PatientCategory,
   PatientStatus,
@@ -31,10 +34,12 @@ import {
 } from '../utils/appointmentLogic';
 import { getCategoryColor } from '../utils/colorUtils';
 import { CategoryLabel, PatientStatusLabel } from '../components/StatusLabels';
+import { RowActionsMenu, type RowActionItem } from '../components/RowActionsMenu';
 
 interface PatientsPageProps {
   patients: Patient[];
   appointments: Appointment[];
+  families: Family[];
   timeZone: string;
   userRole: UserRole;
   initialCategory?: 'All' | PatientCategory;
@@ -43,6 +48,8 @@ interface PatientsPageProps {
   filterNonce?: number;
   onAddPatient: () => void;
   onImportPatients: () => void;
+  onOpenSheetEditor: () => void;
+  onOpenFamily: (familyId: string) => void;
   onEditPatient: (patient: Patient) => void;
   onViewPatient: (patientId: string) => void;
   onToggleStatus: (patient: Patient) => void;
@@ -54,6 +61,7 @@ type SortKey = 'patientId' | 'patientName' | 'category' | 'status' | 'lastVisit'
 export const PatientsPage: React.FC<PatientsPageProps> = ({
   patients,
   appointments,
+  families,
   timeZone,
   userRole,
   initialCategory = 'All',
@@ -62,6 +70,8 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
   filterNonce = 0,
   onAddPatient,
   onImportPatients,
+  onOpenSheetEditor,
+  onOpenFamily,
   onEditPatient,
   onViewPatient,
   onToggleStatus,
@@ -97,6 +107,24 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
     return map;
   }, [patients, appointments, todayStr]);
 
+  const familiesById = useMemo(() => {
+    const map = new Map<string, Family>();
+    for (const f of families) {
+      map.set(f.familyId.trim().toUpperCase(), f);
+    }
+    return map;
+  }, [families]);
+
+  const familyMemberCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of patients) {
+      if (!p.familyId) continue;
+      const key = p.familyId.trim().toUpperCase();
+      map.set(key, (map.get(key) || 0) + 1);
+    }
+    return map;
+  }, [patients]);
+
   const categoryCounts = useMemo(() => {
     const ortho = patients.filter((p) => p.category === 'Ortho').length;
     return { ortho, general: patients.length - ortho };
@@ -108,7 +136,10 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
       if (statusFilter !== 'All' && p.status !== statusFilter) return false;
       const info = lastVisitInfo.get(p.patientId);
       if (!matchesVisitInactivityFilter(info?.daysAgo ?? null, inactivityFilter)) return false;
-      if (search && !matchesPatientSearch(p, search)) return false;
+      const familyName = p.familyId
+        ? familiesById.get(p.familyId.trim().toUpperCase())?.familyName
+        : undefined;
+      if (search && !matchesPatientSearch(p, search, familyName)) return false;
       return true;
     });
     list.sort((a, b) => {
@@ -124,7 +155,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
       return sortDir === 'asc' ? cmp : -cmp;
     });
     return list;
-  }, [patients, categoryFilter, statusFilter, inactivityFilter, search, sortKey, sortDir, lastVisitInfo]);
+  }, [patients, categoryFilter, statusFilter, inactivityFilter, search, sortKey, sortDir, lastVisitInfo, familiesById]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -139,7 +170,11 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
   };
 
   const handleExportCsv = () => {
-    const csv = buildPatientsBackupCsv(filtered);
+    const familyNames = new Map<string, string>();
+    for (const [id, fam] of familiesById.entries()) {
+      familyNames.set(id, fam.familyName);
+    }
+    const csv = buildPatientsBackupCsv(filtered, familyNames);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -170,6 +205,16 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {canManage && (
+            <button
+              type="button"
+              onClick={onOpenSheetEditor}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Table2 className="h-4 w-4 text-[#173782]" />
+              Edit Sheet
+            </button>
+          )}
           <button
             type="button"
             disabled={filtered.length === 0}
@@ -276,7 +321,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search by Patient ID, File No., name, or phone..."
+            placeholder="Search by ID, Old ID, name, family, or phone..."
             aria-label="Search patients"
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900"
           />
@@ -439,7 +484,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
                       >
                         <div>{p.patientId}</div>
                         {p.fileNumber && (
-                          <div className="text-[11px] text-slate-400">File #{p.fileNumber}</div>
+                          <div className="text-[11px] text-slate-400">Old ID #{p.fileNumber}</div>
                         )}
                       </td>
                       <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
@@ -450,6 +495,23 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
                         >
                           {p.patientName}
                         </button>
+                        {p.familyId && familiesById.get(p.familyId.trim().toUpperCase()) && (() => {
+                          const fam = familiesById.get(p.familyId.trim().toUpperCase())!;
+                          const count = familyMemberCounts.get(p.familyId.trim().toUpperCase()) || 1;
+                          return (
+                            <div className="mt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => onOpenFamily(fam.familyId)}
+                                className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 transition-colors"
+                              >
+                                <Users className="h-3 w-3" />
+                                {fam.familyName}
+                                <span className="text-indigo-500 tabular-nums">({count})</span>
+                              </button>
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <CategoryLabel category={p.category} />
@@ -480,44 +542,40 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
                         <PatientStatusLabel status={p.status} />
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-3 text-xs font-medium">
-                          <button
-                            type="button"
-                            onClick={() => onViewPatient(p.patientId)}
-                            className="inline-flex items-center gap-1 text-[#173782] hover:underline"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            View
-                          </button>
-                          {canManage && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => onEditPatient(p)}
-                                className="inline-flex items-center gap-1 text-slate-700 hover:text-slate-900 hover:underline"
-                              >
-                                <Edit2 className="h-3.5 w-3.5" />
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onToggleStatus(p)}
-                                className="text-slate-500 hover:text-slate-800 hover:underline"
-                              >
-                                {p.status === 'Active' ? 'Set Inactive' : 'Set Active'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDeletePatient(p)}
-                                className="inline-flex items-center gap-1 text-red-600 hover:text-red-700 hover:underline"
-                                title={`Delete ${p.patientName}`}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                                Delete
-                              </button>
-                            </>
-                          )}
-                        </div>
+                        {(() => {
+                          const menuItems: RowActionItem[] = [];
+                          if (canManage) {
+                            menuItems.push(
+                              {
+                                label: 'Edit Patient',
+                                icon: <Edit2 className="h-3.5 w-3.5" />,
+                                onClick: () => onEditPatient(p),
+                              },
+                              {
+                                label: p.status === 'Active' ? 'Set Inactive' : 'Set Active',
+                                icon: <Power className="h-3.5 w-3.5" />,
+                                onClick: () => onToggleStatus(p),
+                              },
+                              {
+                                label: 'Move to Trash',
+                                icon: <Trash2 className="h-3.5 w-3.5" />,
+                                danger: true,
+                                dividerAbove: true,
+                                onClick: () => onDeletePatient(p),
+                              }
+                            );
+                          }
+                          return (
+                            <RowActionsMenu
+                              ariaLabel={`Actions for ${p.patientName}`}
+                              primaryAction={{
+                                label: 'View',
+                                onClick: () => onViewPatient(p.patientId),
+                              }}
+                              items={menuItems}
+                            />
+                          );
+                        })()}
                       </td>
                     </tr>
                   );

@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {
   autoMapImportHeaders,
   buildErrorReportCsv,
+  buildPatientsBackupCsv,
+  findDuplicateOldIdNumber,
+  findDuplicatePatientId,
+  generateNextFamilyId,
   generateNextPatientId,
   matchesPatientSearch,
   normalizeCategory,
@@ -151,11 +155,46 @@ test('bulk import validation handles 150 patients, preserves IDs, flags duplicat
   assert.ok(errCsv.includes('Unknown category'));
 });
 
-test('matchesPatientSearch searches by ID, File No., name, and any phone number', () => {
+test('matchesPatientSearch searches by ID, File No., name, family name, and any phone number', () => {
   assert.equal(matchesPatientSearch(sampleExisting[0], 'PAT-0001'), true);
   assert.equal(matchesPatientSearch(sampleExisting[0], 'F-908'), true);
   assert.equal(matchesPatientSearch(sampleExisting[0], 'ahmed'), true);
   assert.equal(matchesPatientSearch(sampleExisting[0], '03219876543'), true);
   assert.equal(matchesPatientSearch(sampleExisting[1], '04235761234'), true);
+  assert.equal(matchesPatientSearch(sampleExisting[0], 'Khan Family', 'Khan Family'), true);
   assert.equal(matchesPatientSearch(sampleExisting[0], '999999'), false);
+});
+
+test('findDuplicateOldIdNumber and findDuplicatePatientId catch case-insensitive collisions and honor exclusions', () => {
+  assert.equal(findDuplicateOldIdNumber(sampleExisting, 'f-908')?.patientId, 'PAT-0001');
+  assert.equal(findDuplicateOldIdNumber(sampleExisting, 'F-908', 'PAT-0001'), null);
+  assert.equal(findDuplicateOldIdNumber(sampleExisting, '   '), null);
+  assert.equal(findDuplicateOldIdNumber(sampleExisting, 'NEW-123'), null);
+
+  assert.equal(findDuplicatePatientId(sampleExisting, 'pat-0042')?.patientName, 'Sara Ali');
+  assert.equal(findDuplicatePatientId(sampleExisting, 'PAT-0042', 'PAT-0042'), null);
+  assert.equal(findDuplicatePatientId(sampleExisting, 'PAT-9999'), null);
+});
+
+test('generateNextFamilyId sequences properly and Old ID number alias maps cleanly', () => {
+  assert.equal(generateNextFamilyId([]), 'FAM-001');
+  assert.equal(generateNextFamilyId(['FAM-001', 'FAM-009']), 'FAM-010');
+  const mapping = autoMapImportHeaders(['Old ID number', 'Patient Name']);
+  assert.equal(mapping.fileNumber, 'Old ID number');
+});
+
+test('buildPatientsBackupCsv uses Old ID number header and includes Family columns', () => {
+  const families = new Map<string, string>([
+    ['FAM-001', 'Khan Family'],
+  ]);
+  const patientsWithFamily: Patient[] = [
+    { ...sampleExisting[0], familyId: 'FAM-001' },
+    sampleExisting[1],
+  ];
+  const csv = buildPatientsBackupCsv(patientsWithFamily, families);
+  const header = csv.split('\n')[0];
+  assert.ok(header.includes('Old ID number'));
+  assert.ok(header.includes('Family ID'));
+  assert.ok(header.includes('Family Name'));
+  assert.ok(csv.includes('Khan Family'));
 });

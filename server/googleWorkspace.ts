@@ -4,6 +4,7 @@ import type {
   AppSettings,
   Doctor,
   DoctorStatus,
+  Family,
   NotificationRecord,
   NotificationType,
   Patient,
@@ -11,6 +12,8 @@ import type {
   PatientNote,
   PatientStatus,
   SyncLogEntry,
+  TrashItemType,
+  TrashRecord,
   UserAccountStatus,
   UserRecord,
   UserRole,
@@ -32,6 +35,8 @@ export const SHEET_TABS = {
   USERS: 'USERS',
   LOGS: 'LOGS',
   PATIENT_NOTES: 'PATIENT_NOTES',
+  FAMILIES: 'FAMILIES',
+  TRASH: 'TRASH',
 } as const;
 
 export const HEADERS = {
@@ -46,7 +51,8 @@ export const HEADERS = {
     'Status',
     'Added Date',
     'Updated Date',
-    'File No. / Old ID',
+    'Old ID number',
+    'Family ID',
   ],
   APPOINTMENTS: [
     'Appointment ID',
@@ -88,7 +94,27 @@ export const HEADERS = {
   ],
   USERS: ['User ID', 'Email', 'Name', 'Role', 'Status', 'Added Date'],
   LOGS: ['Timestamp', 'Source', 'Level', 'Message'],
-  PATIENT_NOTES: ['Note ID', 'Patient ID', 'Content', 'Created At', 'Author Email', 'Author Name'],
+  PATIENT_NOTES: [
+    'Note ID',
+    'Patient ID',
+    'Content',
+    'Created At',
+    'Author Email',
+    'Author Name',
+    'Author Type',
+    'Doctor ID',
+  ],
+  FAMILIES: ['Family ID', 'Family Name', 'Notes', 'Created Date'],
+  TRASH: [
+    'Trash ID',
+    'Item Type',
+    'Original ID',
+    'Title',
+    'Summary',
+    'Payload JSON',
+    'Deleted At',
+    'Deleted By',
+  ],
 } as const;
 
 export class GoogleApiError extends Error {
@@ -367,12 +393,30 @@ export async function ensureClinicSchema(
         range: `'${tab}'!A1`,
         values: [[...HEADERS[tab]]],
       });
-    } else if (tab === SHEET_TABS.PATIENTS && (vals[0] || []).length < HEADERS.PATIENTS.length) {
-      // Safely add newly introduced optional File No. / Old ID header (column K) on existing sheets
-      headerData.push({
-        range: `'${SHEET_TABS.PATIENTS}'!K1`,
-        values: [[HEADERS.PATIENTS[10]]],
-      });
+    } else if (tab === SHEET_TABS.PATIENTS) {
+      const headerRow = vals[0] || [];
+      const colK = (headerRow[10] || '').trim();
+      const colL = (headerRow[11] || '').trim();
+      if (!colK || colK.toLowerCase() === 'file no. / old id') {
+        headerData.push({
+          range: `'${SHEET_TABS.PATIENTS}'!K1`,
+          values: [[HEADERS.PATIENTS[10]]],
+        });
+      }
+      if (!colL) {
+        headerData.push({
+          range: `'${SHEET_TABS.PATIENTS}'!L1`,
+          values: [[HEADERS.PATIENTS[11]]],
+        });
+      }
+    } else if (tab === SHEET_TABS.PATIENT_NOTES) {
+      const headerRow = vals[0] || [];
+      if (!(headerRow[6] || '').trim() || !(headerRow[7] || '').trim()) {
+        headerData.push({
+          range: `'${SHEET_TABS.PATIENT_NOTES}'!G1:H1`,
+          values: [[HEADERS.PATIENT_NOTES[6], HEADERS.PATIENT_NOTES[7]]],
+        });
+      }
     }
   });
 
@@ -448,6 +492,7 @@ export async function ensureClinicSchema(
       ['calendarSyncToken', ''],
       ['lastSyncedAt', new Date().toISOString()],
       ['clinicName', 'DentaDesk Clinic'],
+      ['allowDoctorNotes', 'true'],
     ];
     await googleFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${SHEET_TABS.SETTINGS}'!A2:B${defaults.length + 1}`)}?valueInputOption=RAW`,
@@ -561,6 +606,7 @@ export function rowToPatient(row: string[]): Patient | null {
   return {
     patientId,
     fileNumber: (row[10] || '').trim() || undefined,
+    familyId: (row[11] || '').trim() || undefined,
     patientName: (row[1] || '').trim(),
     category,
     phone1: String(row[3] ?? '').replace(/^'/, '').trim(),
@@ -586,6 +632,7 @@ export function patientToRow(p: Patient): string[] {
     p.addedDate,
     p.updatedDate,
     p.fileNumber || '',
+    p.familyId || '',
   ];
 }
 
@@ -732,6 +779,9 @@ export function rowToPatientNote(row: string[]): PatientNote | null {
   const noteId = (row[0] || '').trim();
   const patientId = (row[1] || '').trim();
   if (!noteId || !patientId) return null;
+  const authorTypeRaw = (row[6] || '').trim().toLowerCase();
+  const authorType: 'staff' | 'doctor' | undefined =
+    authorTypeRaw === 'doctor' ? 'doctor' : authorTypeRaw === 'staff' ? 'staff' : undefined;
   return {
     noteId,
     patientId,
@@ -739,11 +789,69 @@ export function rowToPatientNote(row: string[]): PatientNote | null {
     createdAt: (row[3] || '').trim(),
     authorEmail: (row[4] || '').trim(),
     authorName: (row[5] || '').trim(),
+    authorType,
+    authorDoctorId: (row[7] || '').trim() || undefined,
   };
 }
 
 export function patientNoteToRow(n: PatientNote): string[] {
-  return [n.noteId, n.patientId, n.content, n.createdAt, n.authorEmail, n.authorName];
+  return [
+    n.noteId,
+    n.patientId,
+    n.content,
+    n.createdAt,
+    n.authorEmail,
+    n.authorName,
+    n.authorType || 'staff',
+    n.authorDoctorId || '',
+  ];
+}
+
+export function rowToFamily(row: string[]): Family | null {
+  const familyId = (row[0] || '').trim();
+  const familyName = (row[1] || '').trim();
+  if (!familyId || !familyName) return null;
+  return {
+    familyId,
+    familyName,
+    notes: (row[2] || '').trim(),
+    createdDate: (row[3] || '').trim(),
+  };
+}
+
+export function familyToRow(f: Family): string[] {
+  return [f.familyId, f.familyName, f.notes || '', f.createdDate || ''];
+}
+
+export function rowToTrash(row: string[]): TrashRecord | null {
+  const trashId = (row[0] || '').trim();
+  if (!trashId) return null;
+  const allowed: TrashItemType[] = ['patient', 'doctor', 'appointment', 'note', 'family'];
+  const rawType = (row[1] || '').trim().toLowerCase() as TrashItemType;
+  const itemType: TrashItemType = allowed.includes(rawType) ? rawType : 'patient';
+  return {
+    trashId,
+    itemType,
+    originalId: (row[2] || '').trim(),
+    title: (row[3] || '').trim(),
+    summary: (row[4] || '').trim(),
+    payloadJson: row[5] || '{}',
+    deletedAt: (row[6] || '').trim(),
+    deletedBy: (row[7] || '').trim(),
+  };
+}
+
+export function trashToRow(t: TrashRecord): string[] {
+  return [
+    t.trashId,
+    t.itemType,
+    t.originalId,
+    t.title,
+    t.summary,
+    t.payloadJson,
+    t.deletedAt,
+    t.deletedBy,
+  ];
 }
 
 export function rowsToSettings(rows: string[][], spreadsheetId: string): AppSettings {
@@ -776,6 +884,7 @@ export function rowsToSettings(rows: string[][], spreadsheetId: string): AppSett
     calendarSyncToken: map.get('calendarSyncToken') || '',
     lastSyncedAt: map.get('lastSyncedAt') || '',
     clinicName: map.get('clinicName') || 'DentaDesk Clinic',
+    allowDoctorNotes: boolVal('allowDoctorNotes', true),
   };
 }
 
@@ -799,12 +908,13 @@ export function settingsToRows(s: AppSettings): string[][] {
     ['calendarSyncToken', s.calendarSyncToken],
     ['lastSyncedAt', s.lastSyncedAt],
     ['clinicName', s.clinicName],
+    ['allowDoctorNotes', s.allowDoctorNotes ? 'true' : 'false'],
   ];
 }
 
 export async function readAllClinicData(accessToken: string, spreadsheetId: string) {
   const ranges = [
-    `'${SHEET_TABS.PATIENTS}'!A2:K`,
+    `'${SHEET_TABS.PATIENTS}'!A2:L`,
     `'${SHEET_TABS.APPOINTMENTS}'!A2:Q`,
     `'${SHEET_TABS.DOCTORS}'!A2:D`,
     `'${SHEET_TABS.SETTINGS}'!A2:B`,
@@ -847,51 +957,118 @@ export async function readAllClinicData(accessToken: string, spreadsheetId: stri
     const noteRows = await readSheetValues(
       accessToken,
       spreadsheetId,
-      `'${SHEET_TABS.PATIENT_NOTES}'!A2:F`
+      `'${SHEET_TABS.PATIENT_NOTES}'!A2:H`
     );
     patientNotes = noteRows.map(rowToPatientNote).filter((x): x is PatientNote => x !== null);
   } catch {
     patientNotes = [];
   }
 
-  return { patients, appointments, doctors, settings, notifications, users, logs, patientNotes };
+  let families: Family[] = [];
+  try {
+    const familyRows = await readSheetValues(
+      accessToken,
+      spreadsheetId,
+      `'${SHEET_TABS.FAMILIES}'!A2:D`
+    );
+    families = familyRows.map(rowToFamily).filter((x): x is Family => x !== null);
+  } catch {
+    families = [];
+  }
+
+  let trash: TrashRecord[] = [];
+  try {
+    const trashRows = await readSheetValues(
+      accessToken,
+      spreadsheetId,
+      `'${SHEET_TABS.TRASH}'!A2:H`
+    );
+    trash = trashRows.map(rowToTrash).filter((x): x is TrashRecord => x !== null);
+  } catch {
+    trash = [];
+  }
+
+  return {
+    patients,
+    appointments,
+    doctors,
+    settings,
+    notifications,
+    users,
+    logs,
+    patientNotes,
+    families,
+    trash,
+  };
+}
+
+async function ensureOptionalTab(
+  accessToken: string,
+  spreadsheetId: string,
+  tabName: string,
+  headers: readonly string[],
+  endColLetter: string
+): Promise<void> {
+  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const exists = meta.sheets.some((s) => s.properties.title === tabName);
+  if (!exists) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      accessToken,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              addSheet: {
+                properties: {
+                  title: tabName,
+                  gridProperties: { frozenRowCount: 1 },
+                },
+              },
+            },
+          ],
+        }),
+      }
+    );
+  }
+  const existingHeader = await readSheetValues(
+    accessToken,
+    spreadsheetId,
+    `'${tabName}'!A1:${endColLetter}1`
+  ).catch(() => [] as string[][]);
+  const currentCols = existingHeader[0] || [];
+  if (currentCols.length < headers.length) {
+    await googleFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${tabName}'!A1:${endColLetter}1`)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: [[...headers]] }),
+      }
+    );
+  }
 }
 
 export async function ensurePatientNotesTab(
   accessToken: string,
   spreadsheetId: string
 ): Promise<void> {
-  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
-  const exists = meta.sheets.some((s) => s.properties.title === SHEET_TABS.PATIENT_NOTES);
-  if (exists) return;
+  return ensureOptionalTab(accessToken, spreadsheetId, SHEET_TABS.PATIENT_NOTES, HEADERS.PATIENT_NOTES, 'H');
+}
 
-  await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        requests: [
-          {
-            addSheet: {
-              properties: {
-                title: SHEET_TABS.PATIENT_NOTES,
-                gridProperties: { frozenRowCount: 1 },
-              },
-            },
-          },
-        ],
-      }),
-    }
-  );
-  await googleFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${SHEET_TABS.PATIENT_NOTES}'!A1:F1`)}?valueInputOption=RAW`,
-    accessToken,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ values: [[...HEADERS.PATIENT_NOTES]] }),
-    }
-  );
+export async function ensureFamiliesTab(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<void> {
+  return ensureOptionalTab(accessToken, spreadsheetId, SHEET_TABS.FAMILIES, HEADERS.FAMILIES, 'D');
+}
+
+export async function ensureTrashTab(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<void> {
+  return ensureOptionalTab(accessToken, spreadsheetId, SHEET_TABS.TRASH, HEADERS.TRASH, 'H');
 }
 
 // ---------- Google Calendar API Helpers ----------

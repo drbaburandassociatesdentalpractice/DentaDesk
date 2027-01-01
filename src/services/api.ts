@@ -5,11 +5,14 @@ import type {
   ClinicDataBundle,
   Doctor,
   DoctorStatus,
+  Family,
   NotificationRecord,
   Patient,
   PatientCategory,
   PatientNote,
   PatientStatus,
+  TrashItemType,
+  TrashRecord,
   UserAccountStatus,
   UserRecord,
   UserRole,
@@ -174,6 +177,7 @@ export const clinicApi = {
     payload: {
       patientId?: string;
       fileNumber?: string;
+      familyId?: string;
       patientName: string;
       category: PatientCategory;
       phone1: string;
@@ -205,7 +209,11 @@ export const clinicApi = {
   },
 
   deletePatient(spreadsheetId: string, patientId: string, deleteAppointments = true) {
-    return withFallback<{ deletedPatientId: string; deletedAppointmentsCount: number }>(
+    return withFallback<{
+      deletedPatientId: string;
+      deletedAppointmentsCount: number;
+      trashItem: TrashRecord;
+    }>(
       `/api/patients/${encodeURIComponent(patientId)}?deleteAppointments=${deleteAppointments ? 'true' : 'false'}`,
       { method: 'DELETE' },
       spreadsheetId,
@@ -213,17 +221,26 @@ export const clinicApi = {
     );
   },
 
-  addPatientNote(spreadsheetId: string, patientId: string, content: string) {
+  addPatientNote(
+    spreadsheetId: string,
+    patientId: string,
+    payload: {
+      content: string;
+      authorType?: 'staff' | 'doctor';
+      authorName?: string;
+      authorDoctorId?: string;
+    }
+  ) {
     return withFallback<{ note: PatientNote }>(
       `/api/patients/${encodeURIComponent(patientId)}/notes`,
-      { method: 'POST', body: JSON.stringify({ content }) },
+      { method: 'POST', body: JSON.stringify(payload) },
       spreadsheetId,
-      () => directWorkspaceApi.addPatientNote(spreadsheetId, patientId, content)
+      () => directWorkspaceApi.addPatientNote(spreadsheetId, patientId, payload)
     );
   },
 
   deletePatientNote(spreadsheetId: string, patientId: string, noteId: string) {
-    return withFallback<{ deletedNoteId: string }>(
+    return withFallback<{ deletedNoteId: string; trashItem: TrashRecord }>(
       `/api/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}`,
       { method: 'DELETE' },
       spreadsheetId,
@@ -282,11 +299,20 @@ export const clinicApi = {
   },
 
   deleteDoctor(spreadsheetId: string, doctorId: string) {
-    return withFallback<{ deletedDoctorId: string }>(
+    return withFallback<{ deletedDoctorId: string; trashItem: TrashRecord }>(
       `/api/doctors/${encodeURIComponent(doctorId)}`,
       { method: 'DELETE' },
       spreadsheetId,
       () => directWorkspaceApi.deleteDoctor(spreadsheetId, doctorId)
+    );
+  },
+
+  deleteAppointment(spreadsheetId: string, appointmentId: string) {
+    return withFallback<{ deletedAppointmentId: string; trashItem: TrashRecord }>(
+      `/api/appointments/${encodeURIComponent(appointmentId)}`,
+      { method: 'DELETE' },
+      spreadsheetId,
+      () => directWorkspaceApi.deleteAppointment(spreadsheetId, appointmentId)
     );
   },
 
@@ -432,6 +458,108 @@ export const clinicApi = {
       { method: 'PUT', body: JSON.stringify(payload) },
       spreadsheetId,
       () => directWorkspaceApi.updateUser(spreadsheetId, userId, payload)
+    );
+  },
+
+  createFamily(
+    spreadsheetId: string,
+    payload: { familyName: string; notes?: string; memberIds?: string[] }
+  ) {
+    return withFallback<{ family: Family; patients: Patient[] }>(
+      '/api/families',
+      { method: 'POST', body: JSON.stringify(payload) },
+      spreadsheetId,
+      () => directWorkspaceApi.createFamily(spreadsheetId, payload)
+    );
+  },
+
+  updateFamily(
+    spreadsheetId: string,
+    familyId: string,
+    payload: { familyName?: string; notes?: string }
+  ) {
+    return withFallback<{ family: Family }>(
+      `/api/families/${encodeURIComponent(familyId)}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      spreadsheetId,
+      () => directWorkspaceApi.updateFamily(spreadsheetId, familyId, payload)
+    );
+  },
+
+  deleteFamily(spreadsheetId: string, familyId: string) {
+    return withFallback<{
+      deletedFamilyId: string;
+      trashItem: TrashRecord;
+      patients: Patient[];
+    }>(
+      `/api/families/${encodeURIComponent(familyId)}`,
+      { method: 'DELETE' },
+      spreadsheetId,
+      () => directWorkspaceApi.deleteFamily(spreadsheetId, familyId)
+    );
+  },
+
+  addFamilyMember(spreadsheetId: string, familyId: string, patientId: string) {
+    return withFallback<{ patient: Patient }>(
+      `/api/families/${encodeURIComponent(familyId)}/members`,
+      { method: 'POST', body: JSON.stringify({ patientId }) },
+      spreadsheetId,
+      () => directWorkspaceApi.addFamilyMember(spreadsheetId, familyId, patientId)
+    );
+  },
+
+  removeFamilyMember(spreadsheetId: string, familyId: string, patientId: string) {
+    return withFallback<{ patient: Patient }>(
+      `/api/families/${encodeURIComponent(familyId)}/members/${encodeURIComponent(patientId)}`,
+      { method: 'DELETE' },
+      spreadsheetId,
+      () => directWorkspaceApi.removeFamilyMember(spreadsheetId, familyId, patientId)
+    );
+  },
+
+  restoreTrashItem(spreadsheetId: string, trashId: string) {
+    return withFallback<{ restoredTrashId: string; restoredType: TrashItemType; title: string }>(
+      `/api/trash/${encodeURIComponent(trashId)}/restore`,
+      { method: 'POST', body: JSON.stringify({}) },
+      spreadsheetId,
+      () => directWorkspaceApi.restoreTrashItem(spreadsheetId, trashId)
+    );
+  },
+
+  deleteTrashItemPermanently(spreadsheetId: string, trashId: string) {
+    return withFallback<{ permanentlyDeletedId: string }>(
+      `/api/trash/${encodeURIComponent(trashId)}`,
+      { method: 'DELETE' },
+      spreadsheetId,
+      () => directWorkspaceApi.deleteTrashItemPermanently(spreadsheetId, trashId)
+    );
+  },
+
+  emptyTrash(spreadsheetId: string) {
+    return withFallback<{ clearedCount: number }>(
+      '/api/trash',
+      { method: 'DELETE' },
+      spreadsheetId,
+      () => directWorkspaceApi.emptyTrash(spreadsheetId)
+    );
+  },
+
+  saveSheetTab(
+    spreadsheetId: string,
+    tabName: 'PATIENTS' | 'DOCTORS' | 'APPOINTMENTS',
+    rows: any[]
+  ) {
+    return withFallback<{
+      tabName: string;
+      count: number;
+      patients?: Patient[];
+      doctors?: Doctor[];
+      appointments?: Appointment[];
+    }>(
+      `/api/sheet/${tabName}`,
+      { method: 'PUT', body: JSON.stringify({ rows }) },
+      spreadsheetId,
+      () => directWorkspaceApi.saveSheetTab(spreadsheetId, tabName, rows)
     );
   },
 };

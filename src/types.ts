@@ -14,7 +14,8 @@ export type NotificationType = 'upcoming_24h' | 'upcoming_1h' | 'upcoming_15m' |
 
 export interface Patient {
   patientId: string;
-  fileNumber?: string; // Optional old/manual paper file number
+  fileNumber?: string; // Optional Old ID number / manual paper file number
+  familyId?: string; // Optional link to FAMILIES sheet tab
   patientName: string;
   category: PatientCategory;
   phone1: string;
@@ -24,6 +25,26 @@ export interface Patient {
   status: PatientStatus;
   addedDate: string;
   updatedDate: string;
+}
+
+export interface Family {
+  familyId: string;
+  familyName: string;
+  notes: string;
+  createdDate: string;
+}
+
+export type TrashItemType = 'patient' | 'doctor' | 'appointment' | 'note' | 'family';
+
+export interface TrashRecord {
+  trashId: string;
+  itemType: TrashItemType;
+  originalId: string;
+  title: string;
+  summary: string;
+  payloadJson: string;
+  deletedAt: string;
+  deletedBy: string;
 }
 
 export interface Doctor {
@@ -99,6 +120,7 @@ export interface AppSettings {
   calendarSyncToken: string;
   lastSyncedAt: string;
   clinicName: string;
+  allowDoctorNotes: boolean;
 }
 
 export interface SyncLogEntry {
@@ -115,6 +137,8 @@ export interface PatientNote {
   createdAt: string; // ISO timestamp
   authorEmail: string;
   authorName: string;
+  authorType?: 'staff' | 'doctor';
+  authorDoctorId?: string;
 }
 
 export type VisitInactivityFilter =
@@ -133,6 +157,8 @@ export interface ClinicDataBundle {
   notifications: NotificationRecord[];
   users: UserRecord[];
   patientNotes: PatientNote[];
+  families: Family[];
+  trash: TrashRecord[];
   settings: AppSettings;
   logs: SyncLogEntry[];
   currentUserRole: UserRole;
@@ -203,7 +229,9 @@ export interface ImportSummary {
 export type PageRoute =
   | 'dashboard'
   | 'patients'
+  | 'families'
   | 'appointments'
   | 'doctors'
   | 'notifications'
+  | 'trash'
   | 'settings';

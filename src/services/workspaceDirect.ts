@@ -7,7 +7,10 @@ import {
   deleteCalendarEvent,
   doctorToRow,
   ensureClinicSchema,
+  ensureFamiliesTab,
   ensurePatientNotesTab,
+  ensureTrashTab,
+  familyToRow,
   findPrimaryClinicSpreadsheet,
   getSpreadsheetMetadata,
   GoogleApiError,
@@ -22,6 +25,7 @@ import {
   settingsToRows,
   SHEET_TABS,
   syncCalendarChanges,
+  trashToRow,
   updateCalendarEvent,
   userToRow,
   verifyGoogleAccessToken,
@@ -34,11 +38,13 @@ import type {
   ClinicDataBundle,
   Doctor,
   DoctorStatus,
+  Family,
   NotificationRecord,
   Patient,
   PatientCategory,
   PatientNote,
   PatientStatus,
+  TrashRecord,
   UserAccountStatus,
   UserRecord,
   UserRole,
@@ -49,7 +55,13 @@ import {
   generateNextDoctorId,
   getLocalDateString,
 } from '../utils/appointmentLogic';
-import { generateNextPatientId, normalizePhoneText } from '../utils/patientLogic';
+import {
+  findDuplicateOldIdNumber,
+  generateNextFamilyId,
+  generateNextPatientId,
+  generateNextTrashId,
+  normalizePhoneText,
+} from '../utils/patientLogic';
 import { getAccessToken } from './auth';
 
 const INITIAL_ADMIN_EMAIL = 'drbaburandassociates@gmail.com';
@@ -229,6 +241,7 @@ export const directWorkspaceApi = {
     payload: {
       patientId?: string;
       fileNumber?: string;
+      familyId?: string;
       patientName: string;
       category: PatientCategory;
       phone1: string;
@@ -257,11 +270,23 @@ export const directWorkspaceApi = {
       if (dup) throw new GoogleApiError(409, `Patient ID "${requestedId}" already exists.`);
     }
 
+    const fileNumber = String(payload.fileNumber || '').trim() || undefined;
+    if (fileNumber) {
+      const dupOld = findDuplicateOldIdNumber(data.patients, fileNumber);
+      if (dupOld) {
+        throw new GoogleApiError(
+          409,
+          `This ID already available (${dupOld.patientName} — ${dupOld.patientId}).`
+        );
+      }
+    }
+
     const patientId = requestedId || generateNextPatientId(data.patients.map((p) => p.patientId));
     const today = getLocalDateString(new Date(), data.settings.timeZone);
     const patient: Patient = {
       patientId,
-      fileNumber: String(payload.fileNumber || '').trim() || undefined,
+      fileNumber,
+      familyId: String(payload.familyId || '').trim() || undefined,
       patientName,
       category,
       phone1: normalizePhoneText(payload.phone1),
@@ -296,12 +321,27 @@ export const directWorkspaceApi = {
     const patientName = String(payload.patientName ?? existing.patientName).trim();
     if (!patientName) throw new GoogleApiError(400, 'Patient name is required.');
 
+    const nextFileNumber =
+      payload.fileNumber !== undefined
+        ? String(payload.fileNumber || '').trim() || undefined
+        : existing.fileNumber;
+    if (nextFileNumber) {
+      const dupOld = findDuplicateOldIdNumber(data.patients, nextFileNumber, existing.patientId);
+      if (dupOld) {
+        throw new GoogleApiError(
+          409,
+          `This ID already available (${dupOld.patientName} — ${dupOld.patientId}).`
+        );
+      }
+    }
+
     const updated: Patient = {
       ...existing,
-      fileNumber:
-        payload.fileNumber !== undefined
-          ? String(payload.fileNumber || '').trim() || undefined
-          : existing.fileNumber,
+      fileNumber: nextFileNumber,
+      familyId:
+        payload.familyId !== undefined
+          ? String(payload.familyId || '').trim() || undefined
+          : existing.familyId,
       patientName,
       category: payload.category ? validateCategory(payload.category) : existing.category,
       phone1: payload.phone1 !== undefined ? normalizePhoneText(payload.phone1) : existing.phone1,
@@ -317,7 +357,7 @@ export const directWorkspaceApi = {
 
     const updatedList = [...data.patients];
     updatedList[idx] = updated;
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'K', updatedList.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', updatedList.map(patientToRow));
     return { patient: updated };
   },
 
@@ -332,90 +372,103 @@ export const directWorkspaceApi = {
     const target = data.patients.find((p) => p.patientId.trim().toUpperCase() === targetId);
     if (!target) throw new GoogleApiError(404, 'Patient not found.');
 
+    const archivedAppts = deleteAppointments
+      ? data.appointments.filter((a) => a.patientId.trim().toUpperCase() === targetId)
+      : [];
+    const archivedNotifs = deleteAppointments
+      ? data.notifications.filter((n) => n.patientId.trim().toUpperCase() === targetId)
+      : [];
+    const archivedNotes = data.patientNotes.filter(
+      (n) => n.patientId.trim().toUpperCase() === targetId
+    );
+
+    const trashItem: TrashRecord = {
+      trashId: generateNextTrashId(),
+      itemType: 'patient',
+      originalId: target.patientId,
+      title: `${target.patientName} (${target.patientId})`,
+      summary: `${target.category} • ${target.status}${target.fileNumber ? ` • Old ID #${target.fileNumber}` : ''} • ${archivedAppts.length} appt(s), ${archivedNotes.length} note(s)`,
+      payloadJson: JSON.stringify({
+        patient: target,
+        appointments: archivedAppts,
+        notifications: archivedNotifs,
+        notes: archivedNotes,
+      }),
+      deletedAt: new Date().toISOString(),
+      deletedBy: user.name || user.email,
+    };
+
+    await ensureTrashTab(token, id);
+    await appendRows(token, id, SHEET_TABS.TRASH, [trashToRow(trashItem)]);
+
     const remainingPatients = data.patients.filter(
       (p) => p.patientId.trim().toUpperCase() !== targetId
     );
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'K', remainingPatients.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', remainingPatients.map(patientToRow));
 
-    let deletedAppointmentsCount = 0;
-    if (deleteAppointments) {
-      const toDeleteAppts = data.appointments.filter(
-        (a) => a.patientId.trim().toUpperCase() === targetId
+    if (deleteAppointments && archivedAppts.length > 0) {
+      const remainingAppts = data.appointments.filter(
+        (a) => a.patientId.trim().toUpperCase() !== targetId
       );
-      deletedAppointmentsCount = toDeleteAppts.length;
-      if (toDeleteAppts.length > 0) {
-        const remainingAppts = data.appointments.filter(
-          (a) => a.patientId.trim().toUpperCase() !== targetId
-        );
-        await replaceTabRows(
-          token,
-          id,
-          SHEET_TABS.APPOINTMENTS,
-          'Q',
-          remainingAppts.map(appointmentToRow)
-        );
-        for (const appt of toDeleteAppts) {
-          if (appt.calendarEventId) {
-            await deleteCalendarEvent({
-              accessToken: token,
-              calendarId: data.settings.calendarId,
-              eventId: appt.calendarEventId,
-            }).catch(() => {});
-          }
+      await replaceTabRows(token, id, SHEET_TABS.APPOINTMENTS, 'Q', remainingAppts.map(appointmentToRow));
+      for (const appt of archivedAppts) {
+        if (appt.calendarEventId) {
+          await deleteCalendarEvent({
+            accessToken: token,
+            calendarId: data.settings.calendarId,
+            eventId: appt.calendarEventId,
+          }).catch(() => {});
         }
       }
+    }
+
+    if (deleteAppointments && archivedNotifs.length > 0) {
       const remainingNotifs = data.notifications.filter(
         (n) => n.patientId.trim().toUpperCase() !== targetId
       );
-      if (remainingNotifs.length !== data.notifications.length) {
-        await replaceTabRows(
-          token,
-          id,
-          SHEET_TABS.NOTIFICATIONS,
-          'O',
-          remainingNotifs.map(notificationToRow)
-        );
-      }
+      await replaceTabRows(token, id, SHEET_TABS.NOTIFICATIONS, 'O', remainingNotifs.map(notificationToRow));
     }
 
-    const remainingNotes = data.patientNotes.filter(
-      (n) => n.patientId.trim().toUpperCase() !== targetId
-    );
-    if (remainingNotes.length !== data.patientNotes.length) {
-      await ensurePatientNotesTab(token, id);
-      await replaceTabRows(
-        token,
-        id,
-        SHEET_TABS.PATIENT_NOTES,
-        'F',
-        remainingNotes.map(patientNoteToRow)
+    if (archivedNotes.length > 0) {
+      const remainingNotes = data.patientNotes.filter(
+        (n) => n.patientId.trim().toUpperCase() !== targetId
       );
+      await ensurePatientNotesTab(token, id);
+      await replaceTabRows(token, id, SHEET_TABS.PATIENT_NOTES, 'H', remainingNotes.map(patientNoteToRow));
     }
 
-    await appendLog(
-      token,
-      id,
-      'INFO',
-      'patientDelete',
-      `Deleted patient ${target.patientId} (${target.patientName}) and ${deletedAppointmentsCount} appointment(s).`
-    );
-
-    return { deletedPatientId: target.patientId, deletedAppointmentsCount };
+    await appendLog(token, id, 'INFO', 'patientDelete', `Moved patient ${target.patientId} (${target.patientName}) to Trash.`);
+    return { deletedPatientId: target.patientId, deletedAppointmentsCount: archivedAppts.length, trashItem };
   },
 
-  async addPatientNote(spreadsheetId: string, patientId: string, content: string) {
+  async addPatientNote(
+    spreadsheetId: string,
+    patientId: string,
+    payload: { content: string; authorType?: 'staff' | 'doctor'; authorName?: string; authorDoctorId?: string }
+  ) {
     const { token, user } = await getSession();
     const id = assertValidSpreadsheetId(spreadsheetId);
     const data = await readAllClinicData(token, id);
     const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
     assertRole(role, ['Administrator', 'Reception', 'Doctor']);
 
+    if (role === 'Doctor' && data.settings.allowDoctorNotes === false) {
+      throw new GoogleApiError(
+        403,
+        'Doctor accounts are not allowed to post notes. Ask an Administrator to enable this in Settings.'
+      );
+    }
+
     const targetId = String(patientId || '').trim().toUpperCase();
     const patient = data.patients.find((p) => p.patientId.trim().toUpperCase() === targetId);
     if (!patient) throw new GoogleApiError(404, 'Patient not found.');
 
-    const trimmed = String(content || '').trim();
+    const trimmed = String(payload.content || '').trim();
     if (!trimmed) throw new GoogleApiError(400, 'Note text is required.');
+
+    const authorType: 'staff' | 'doctor' = payload.authorType === 'doctor' ? 'doctor' : 'staff';
+    const authorDoctorId =
+      authorType === 'doctor' ? String(payload.authorDoctorId || '').trim() || undefined : undefined;
 
     await ensurePatientNotesTab(token, id);
     const note: PatientNote = {
@@ -426,7 +479,9 @@ export const directWorkspaceApi = {
       content: trimmed,
       createdAt: new Date().toISOString(),
       authorEmail: user.email,
-      authorName: user.name || user.email.split('@')[0],
+      authorName: String(payload.authorName || '').trim() || user.name || user.email.split('@')[0],
+      authorType,
+      authorDoctorId,
     };
     await appendRows(token, id, SHEET_TABS.PATIENT_NOTES, [patientNoteToRow(note)]);
     return { note };
@@ -439,19 +494,37 @@ export const directWorkspaceApi = {
     const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
     assertRole(role, ['Administrator', 'Reception', 'Doctor']);
 
-    const remaining = data.patientNotes.filter((n) => n.noteId !== noteId.trim());
-    if (remaining.length === data.patientNotes.length) {
-      throw new GoogleApiError(404, 'Note not found.');
+    if (role === 'Doctor' && data.settings.allowDoctorNotes === false) {
+      throw new GoogleApiError(
+        403,
+        'Doctor accounts are not allowed to delete notes. Ask an Administrator to enable this in Settings.'
+      );
     }
-    await ensurePatientNotesTab(token, id);
-    await replaceTabRows(
-      token,
-      id,
-      SHEET_TABS.PATIENT_NOTES,
-      'F',
-      remaining.map(patientNoteToRow)
+
+    const target = data.patientNotes.find((n) => n.noteId === noteId.trim());
+    if (!target) throw new GoogleApiError(404, 'Note not found.');
+
+    const patient = data.patients.find(
+      (p) => p.patientId.trim().toUpperCase() === target.patientId.trim().toUpperCase()
     );
-    return { deletedNoteId: noteId };
+    const trashItem: TrashRecord = {
+      trashId: generateNextTrashId(),
+      itemType: 'note',
+      originalId: target.noteId,
+      title: `Note on ${patient?.patientName || target.patientId}`,
+      summary: target.content.slice(0, 120),
+      payloadJson: JSON.stringify({ note: target }),
+      deletedAt: new Date().toISOString(),
+      deletedBy: user.name || user.email,
+    };
+
+    await ensureTrashTab(token, id);
+    await appendRows(token, id, SHEET_TABS.TRASH, [trashToRow(trashItem)]);
+
+    const remaining = data.patientNotes.filter((n) => n.noteId !== noteId.trim());
+    await ensurePatientNotesTab(token, id);
+    await replaceTabRows(token, id, SHEET_TABS.PATIENT_NOTES, 'H', remaining.map(patientNoteToRow));
+    return { deletedNoteId: noteId, trashItem };
   },
 
   async bulkImportPatients(
@@ -548,7 +621,7 @@ export const directWorkspaceApi = {
     }
 
     if (updatedCount > 0) {
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'K', working.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', working.map(patientToRow));
     } else if (toAppend.length > 0) {
       await appendRows(token, id, SHEET_TABS.PATIENTS, toAppend.map(patientToRow));
     }
@@ -629,18 +702,77 @@ export const directWorkspaceApi = {
     const target = data.doctors.find((d) => d.doctorId.trim().toUpperCase() === targetId);
     if (!target) throw new GoogleApiError(404, 'Doctor not found.');
 
+    const trashItem: TrashRecord = {
+      trashId: generateNextTrashId(),
+      itemType: 'doctor',
+      originalId: target.doctorId,
+      title: `${target.doctorName} (${target.doctorId})`,
+      summary: `Doctor • ${target.status}`,
+      payloadJson: JSON.stringify({ doctor: target }),
+      deletedAt: new Date().toISOString(),
+      deletedBy: user.name || user.email,
+    };
+
+    await ensureTrashTab(token, id);
+    await appendRows(token, id, SHEET_TABS.TRASH, [trashToRow(trashItem)]);
+
     const remaining = data.doctors.filter(
       (d) => d.doctorId.trim().toUpperCase() !== targetId
     );
     await replaceTabRows(token, id, SHEET_TABS.DOCTORS, 'D', remaining.map(doctorToRow));
-    await appendLog(
-      token,
-      id,
-      'INFO',
-      'doctorDelete',
-      `Deleted doctor ${target.doctorId} (${target.doctorName}).`
+    await appendLog(token, id, 'INFO', 'doctorDelete', `Moved doctor ${target.doctorId} (${target.doctorName}) to Trash.`);
+    return { deletedDoctorId: target.doctorId, trashItem };
+  },
+
+  async deleteAppointment(spreadsheetId: string, appointmentId: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception']);
+
+    const targetId = String(appointmentId || '').trim().toUpperCase();
+    const target = data.appointments.find((a) => a.appointmentId.trim().toUpperCase() === targetId);
+    if (!target) throw new GoogleApiError(404, 'Appointment not found.');
+
+    const archivedNotifs = data.notifications.filter(
+      (n) => n.appointmentId.trim().toUpperCase() === targetId
     );
-    return { deletedDoctorId: target.doctorId };
+    const trashItem: TrashRecord = {
+      trashId: generateNextTrashId(),
+      itemType: 'appointment',
+      originalId: target.appointmentId,
+      title: `${target.patientName} — ${target.date} ${target.time}`,
+      summary: `${target.doctorName} • ${target.status}`,
+      payloadJson: JSON.stringify({ appointment: target, notifications: archivedNotifs }),
+      deletedAt: new Date().toISOString(),
+      deletedBy: user.name || user.email,
+    };
+
+    await ensureTrashTab(token, id);
+    await appendRows(token, id, SHEET_TABS.TRASH, [trashToRow(trashItem)]);
+
+    const remainingAppts = data.appointments.filter(
+      (a) => a.appointmentId.trim().toUpperCase() !== targetId
+    );
+    await replaceTabRows(token, id, SHEET_TABS.APPOINTMENTS, 'Q', remainingAppts.map(appointmentToRow));
+
+    if (archivedNotifs.length > 0) {
+      const remainingNotifs = data.notifications.filter(
+        (n) => n.appointmentId.trim().toUpperCase() !== targetId
+      );
+      await replaceTabRows(token, id, SHEET_TABS.NOTIFICATIONS, 'O', remainingNotifs.map(notificationToRow));
+    }
+
+    if (target.calendarEventId) {
+      await deleteCalendarEvent({
+        accessToken: token,
+        calendarId: data.settings.calendarId,
+        eventId: target.calendarEventId,
+      }).catch(() => {});
+    }
+
+    return { deletedAppointmentId: target.appointmentId, trashItem };
   },
 
   async createAppointment(
@@ -1122,6 +1254,10 @@ export const directWorkspaceApi = {
         payload.notificationRecipients ?? data.settings.notificationRecipients
       ).trim(),
       clinicName: String(payload.clinicName ?? data.settings.clinicName).trim() || 'DentaDesk Clinic',
+      allowDoctorNotes:
+        payload.allowDoctorNotes !== undefined
+          ? Boolean(payload.allowDoctorNotes)
+          : data.settings.allowDoctorNotes,
       lastSyncedAt: new Date().toISOString(),
     };
 
@@ -1195,5 +1331,417 @@ export const directWorkspaceApi = {
     updatedList[idx] = updated;
     await replaceTabRows(token, id, SHEET_TABS.USERS, 'F', updatedList.map(userToRow));
     return { user: updated };
+  },
+
+  async createFamily(
+    spreadsheetId: string,
+    payload: { familyName: string; notes?: string; memberIds?: string[] }
+  ) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception']);
+
+    const familyName = String(payload.familyName || '').trim();
+    if (!familyName) throw new GoogleApiError(400, 'Family name is required.');
+
+    const family: Family = {
+      familyId: generateNextFamilyId(data.families.map((f) => f.familyId)),
+      familyName,
+      notes: String(payload.notes || '').trim(),
+      createdDate: getLocalDateString(new Date(), data.settings.timeZone),
+    };
+
+    await ensureFamiliesTab(token, id);
+    await appendRows(token, id, SHEET_TABS.FAMILIES, [familyToRow(family)]);
+
+    const memberIds = Array.isArray(payload.memberIds)
+      ? payload.memberIds.map((m) => String(m || '').trim().toUpperCase()).filter(Boolean)
+      : [];
+    let updatedPatients = data.patients;
+    if (memberIds.length > 0) {
+      const set = new Set(memberIds);
+      updatedPatients = data.patients.map((p) =>
+        set.has(p.patientId.trim().toUpperCase()) ? { ...p, familyId: family.familyId } : p
+      );
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', updatedPatients.map(patientToRow));
+    }
+
+    return { family, patients: updatedPatients };
+  },
+
+  async updateFamily(
+    spreadsheetId: string,
+    familyId: string,
+    payload: { familyName?: string; notes?: string }
+  ) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception']);
+
+    const targetId = String(familyId || '').trim().toUpperCase();
+    const idx = data.families.findIndex((f) => f.familyId.trim().toUpperCase() === targetId);
+    if (idx === -1) throw new GoogleApiError(404, 'Family not found.');
+
+    const existing = data.families[idx];
+    const familyName = String(payload.familyName ?? existing.familyName).trim();
+    if (!familyName) throw new GoogleApiError(400, 'Family name is required.');
+
+    const updated: Family = {
+      ...existing,
+      familyName,
+      notes: payload.notes !== undefined ? String(payload.notes || '').trim() : existing.notes,
+    };
+    const list = [...data.families];
+    list[idx] = updated;
+    await ensureFamiliesTab(token, id);
+    await replaceTabRows(token, id, SHEET_TABS.FAMILIES, 'D', list.map(familyToRow));
+    return { family: updated };
+  },
+
+  async deleteFamily(spreadsheetId: string, familyId: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception']);
+
+    const targetId = String(familyId || '').trim().toUpperCase();
+    const target = data.families.find((f) => f.familyId.trim().toUpperCase() === targetId);
+    if (!target) throw new GoogleApiError(404, 'Family not found.');
+
+    const memberIds = data.patients
+      .filter((p) => (p.familyId || '').trim().toUpperCase() === targetId)
+      .map((p) => p.patientId);
+
+    const trashItem: TrashRecord = {
+      trashId: generateNextTrashId(),
+      itemType: 'family',
+      originalId: target.familyId,
+      title: `${target.familyName} (${target.familyId})`,
+      summary: `Family • ${memberIds.length} member(s) unlinked`,
+      payloadJson: JSON.stringify({ family: target, memberIds }),
+      deletedAt: new Date().toISOString(),
+      deletedBy: user.name || user.email,
+    };
+
+    await ensureTrashTab(token, id);
+    await appendRows(token, id, SHEET_TABS.TRASH, [trashToRow(trashItem)]);
+
+    const remainingFamilies = data.families.filter(
+      (f) => f.familyId.trim().toUpperCase() !== targetId
+    );
+    await ensureFamiliesTab(token, id);
+    await replaceTabRows(token, id, SHEET_TABS.FAMILIES, 'D', remainingFamilies.map(familyToRow));
+
+    let updatedPatients = data.patients;
+    if (memberIds.length > 0) {
+      updatedPatients = data.patients.map((p) =>
+        (p.familyId || '').trim().toUpperCase() === targetId ? { ...p, familyId: undefined } : p
+      );
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', updatedPatients.map(patientToRow));
+    }
+
+    return { deletedFamilyId: target.familyId, trashItem, patients: updatedPatients };
+  },
+
+  async addFamilyMember(spreadsheetId: string, familyId: string, patientId: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception']);
+
+    const family = data.families.find(
+      (f) => f.familyId.trim().toUpperCase() === String(familyId || '').trim().toUpperCase()
+    );
+    if (!family) throw new GoogleApiError(404, 'Family not found.');
+
+    const idx = data.patients.findIndex(
+      (p) => p.patientId.trim().toUpperCase() === String(patientId || '').trim().toUpperCase()
+    );
+    if (idx === -1) throw new GoogleApiError(404, 'Patient not found.');
+
+    const updated: Patient = {
+      ...data.patients[idx],
+      familyId: family.familyId,
+      updatedDate: getLocalDateString(new Date(), data.settings.timeZone),
+    };
+    const list = [...data.patients];
+    list[idx] = updated;
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', list.map(patientToRow));
+    return { patient: updated };
+  },
+
+  async removeFamilyMember(spreadsheetId: string, _familyId: string, patientId: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception']);
+
+    const idx = data.patients.findIndex(
+      (p) => p.patientId.trim().toUpperCase() === String(patientId || '').trim().toUpperCase()
+    );
+    if (idx === -1) throw new GoogleApiError(404, 'Patient not found.');
+
+    const updated: Patient = {
+      ...data.patients[idx],
+      familyId: undefined,
+      updatedDate: getLocalDateString(new Date(), data.settings.timeZone),
+    };
+    const list = [...data.patients];
+    list[idx] = updated;
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', list.map(patientToRow));
+    return { patient: updated };
+  },
+
+  async restoreTrashItem(spreadsheetId: string, trashId: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception']);
+
+    const item = data.trash.find((t) => t.trashId === trashId.trim());
+    if (!item) throw new GoogleApiError(404, 'Trash item not found.');
+
+    let payload: any = {};
+    try {
+      payload = JSON.parse(item.payloadJson || '{}');
+    } catch {
+      throw new GoogleApiError(400, 'Archived item data could not be read.');
+    }
+
+    if (item.itemType === 'patient') {
+      const patient: Patient | undefined = payload.patient;
+      if (!patient) throw new GoogleApiError(400, 'Patient snapshot missing.');
+      if (data.patients.some((p) => p.patientId.trim().toUpperCase() === patient.patientId.trim().toUpperCase())) {
+        throw new GoogleApiError(409, `Patient ID ${patient.patientId} already exists in active records.`);
+      }
+      await appendRows(token, id, SHEET_TABS.PATIENTS, [patientToRow(patient)]);
+
+      const archivedAppts: Appointment[] = Array.isArray(payload.appointments) ? payload.appointments : [];
+      const existingApptIds = new Set(data.appointments.map((a) => a.appointmentId));
+      const toRestoreAppts = archivedAppts.filter((a) => !existingApptIds.has(a.appointmentId));
+      for (const appt of toRestoreAppts) {
+        if (appt.status === 'Upcoming') {
+          try {
+            appt.calendarEventId = await createCalendarEvent({
+              accessToken: token,
+              calendarId: data.settings.calendarId,
+              appointment: appt,
+              patient,
+              timeZone: data.settings.timeZone,
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
+      }
+      if (toRestoreAppts.length > 0) {
+        await appendRows(token, id, SHEET_TABS.APPOINTMENTS, toRestoreAppts.map(appointmentToRow));
+      }
+
+      const archivedNotifs: NotificationRecord[] = Array.isArray(payload.notifications) ? payload.notifications : [];
+      if (archivedNotifs.length > 0) {
+        const existingNIds = new Set(data.notifications.map((n) => n.notificationId));
+        const toRestoreNotifs = archivedNotifs.filter((n) => !existingNIds.has(n.notificationId));
+        if (toRestoreNotifs.length > 0) {
+          await appendRows(token, id, SHEET_TABS.NOTIFICATIONS, toRestoreNotifs.map(notificationToRow));
+        }
+      }
+
+      const archivedNotes: PatientNote[] = Array.isArray(payload.notes) ? payload.notes : [];
+      if (archivedNotes.length > 0) {
+        await ensurePatientNotesTab(token, id);
+        const existingNoteIds = new Set(data.patientNotes.map((n) => n.noteId));
+        const toRestoreNotes = archivedNotes.filter((n) => !existingNoteIds.has(n.noteId));
+        if (toRestoreNotes.length > 0) {
+          await appendRows(token, id, SHEET_TABS.PATIENT_NOTES, toRestoreNotes.map(patientNoteToRow));
+        }
+      }
+    } else if (item.itemType === 'doctor') {
+      assertRole(role, ['Administrator']);
+      const doctor: Doctor | undefined = payload.doctor;
+      if (!doctor) throw new GoogleApiError(400, 'Doctor snapshot missing.');
+      if (!data.doctors.some((d) => d.doctorId.trim().toUpperCase() === doctor.doctorId.trim().toUpperCase())) {
+        await appendRows(token, id, SHEET_TABS.DOCTORS, [doctorToRow(doctor)]);
+      }
+    } else if (item.itemType === 'appointment') {
+      const appt: Appointment | undefined = payload.appointment;
+      if (!appt) throw new GoogleApiError(400, 'Appointment snapshot missing.');
+      if (!data.appointments.some((a) => a.appointmentId.trim().toUpperCase() === appt.appointmentId.trim().toUpperCase())) {
+        if (appt.status === 'Upcoming') {
+          try {
+            const patient = data.patients.find((p) => p.patientId.trim().toUpperCase() === appt.patientId.trim().toUpperCase());
+            appt.calendarEventId = await createCalendarEvent({
+              accessToken: token,
+              calendarId: data.settings.calendarId,
+              appointment: appt,
+              patient,
+              timeZone: data.settings.timeZone,
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
+        await appendRows(token, id, SHEET_TABS.APPOINTMENTS, [appointmentToRow(appt)]);
+      }
+      const archivedNotifs: NotificationRecord[] = Array.isArray(payload.notifications) ? payload.notifications : [];
+      if (archivedNotifs.length > 0) {
+        await appendRows(token, id, SHEET_TABS.NOTIFICATIONS, archivedNotifs.map(notificationToRow));
+      }
+    } else if (item.itemType === 'note') {
+      const note: PatientNote | undefined = payload.note;
+      if (!note) throw new GoogleApiError(400, 'Note snapshot missing.');
+      await ensurePatientNotesTab(token, id);
+      if (!data.patientNotes.some((n) => n.noteId === note.noteId)) {
+        await appendRows(token, id, SHEET_TABS.PATIENT_NOTES, [patientNoteToRow(note)]);
+      }
+    } else if (item.itemType === 'family') {
+      const family: Family | undefined = payload.family;
+      if (!family) throw new GoogleApiError(400, 'Family snapshot missing.');
+      await ensureFamiliesTab(token, id);
+      if (!data.families.some((f) => f.familyId.trim().toUpperCase() === family.familyId.trim().toUpperCase())) {
+        await appendRows(token, id, SHEET_TABS.FAMILIES, [familyToRow(family)]);
+      }
+      const memberIds: string[] = Array.isArray(payload.memberIds) ? payload.memberIds : [];
+      if (memberIds.length > 0) {
+        const set = new Set(memberIds.map((m) => String(m).trim().toUpperCase()));
+        const nextPatients = data.patients.map((p) =>
+          set.has(p.patientId.trim().toUpperCase()) && !p.familyId ? { ...p, familyId: family.familyId } : p
+        );
+        await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', nextPatients.map(patientToRow));
+      }
+    }
+
+    const remainingTrash = data.trash.filter((t) => t.trashId !== trashId.trim());
+    await ensureTrashTab(token, id);
+    await replaceTabRows(token, id, SHEET_TABS.TRASH, 'H', remainingTrash.map(trashToRow));
+    return { restoredTrashId: trashId, restoredType: item.itemType, title: item.title };
+  },
+
+  async deleteTrashItemPermanently(spreadsheetId: string, trashId: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator', 'Reception']);
+
+    const target = data.trash.find((t) => t.trashId === trashId.trim());
+    if (!target) throw new GoogleApiError(404, 'Trash item not found.');
+    if (target.itemType === 'doctor' && role !== 'Administrator') {
+      throw new GoogleApiError(403, 'Only Administrator can permanently delete doctors.');
+    }
+
+    const remaining = data.trash.filter((t) => t.trashId !== trashId.trim());
+    await ensureTrashTab(token, id);
+    await replaceTabRows(token, id, SHEET_TABS.TRASH, 'H', remaining.map(trashToRow));
+    return { permanentlyDeletedId: trashId };
+  },
+
+  async emptyTrash(spreadsheetId: string) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    assertRole(role, ['Administrator']);
+
+    await ensureTrashTab(token, id);
+    await replaceTabRows(token, id, SHEET_TABS.TRASH, 'H', []);
+    return { clearedCount: data.trash.length };
+  },
+
+  async saveSheetTab(
+    spreadsheetId: string,
+    tabName: 'PATIENTS' | 'DOCTORS' | 'APPOINTMENTS',
+    rows: any[]
+  ) {
+    const { token, user } = await getSession();
+    const id = assertValidSpreadsheetId(spreadsheetId);
+    const data = await readAllClinicData(token, id);
+    const role = resolveUserRole(data.users, user.email, data.settings.connectedAccount);
+    if (!Array.isArray(rows)) throw new GoogleApiError(400, 'Rows array is required.');
+
+    if (tabName === 'PATIENTS') {
+      assertRole(role, ['Administrator', 'Reception']);
+      const seenIds = new Set<string>();
+      const clean: Patient[] = rows.map((r: any, i: number) => {
+        const patientId = String(r?.patientId || '').trim();
+        const patientName = String(r?.patientName || '').trim();
+        if (!patientId || !patientName) {
+          throw new GoogleApiError(400, `Row ${i + 1}: Patient ID and Name are required.`);
+        }
+        const key = patientId.toUpperCase();
+        if (seenIds.has(key)) throw new GoogleApiError(400, `Duplicate Patient ID "${patientId}" found.`);
+        seenIds.add(key);
+        return {
+          patientId,
+          fileNumber: String(r?.fileNumber || '').trim() || undefined,
+          familyId: String(r?.familyId || '').trim() || undefined,
+          patientName,
+          category: validateCategory(r?.category || 'General'),
+          phone1: normalizePhoneText(r?.phone1),
+          phone2: normalizePhoneText(r?.phone2),
+          phone3: normalizePhoneText(r?.phone3),
+          additionalPhones: normalizePhoneText(r?.additionalPhones),
+          status: validatePatientStatus(r?.status || 'Active'),
+          addedDate: String(r?.addedDate || '').trim() || getLocalDateString(new Date(), data.settings.timeZone),
+          updatedDate: getLocalDateString(new Date(), data.settings.timeZone),
+        };
+      });
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', clean.map(patientToRow));
+      return { tabName, count: clean.length, patients: clean };
+    }
+
+    if (tabName === 'DOCTORS') {
+      assertRole(role, ['Administrator']);
+      const clean: Doctor[] = rows.map((r: any, i: number) => {
+        const doctorId = String(r?.doctorId || '').trim();
+        const doctorName = String(r?.doctorName || '').trim();
+        if (!doctorId || !doctorName) {
+          throw new GoogleApiError(400, `Row ${i + 1}: Doctor ID and Name are required.`);
+        }
+        return {
+          doctorId,
+          doctorName,
+          status: r?.status === 'Inactive' ? 'Inactive' : 'Active',
+          addedDate: String(r?.addedDate || '').trim() || getLocalDateString(new Date(), data.settings.timeZone),
+        };
+      });
+      await replaceTabRows(token, id, SHEET_TABS.DOCTORS, 'D', clean.map(doctorToRow));
+      return { tabName, count: clean.length, doctors: clean };
+    }
+
+    assertRole(role, ['Administrator', 'Reception']);
+    const clean: Appointment[] = rows.map((r: any, i: number) => {
+      const appointmentId = String(r?.appointmentId || '').trim();
+      if (!appointmentId) throw new GoogleApiError(400, `Row ${i + 1}: Appointment ID is required.`);
+      return {
+        appointmentId,
+        patientId: String(r?.patientId || '').trim(),
+        patientName: String(r?.patientName || '').trim(),
+        doctorId: String(r?.doctorId || '').trim(),
+        doctorName: String(r?.doctorName || '').trim(),
+        date: String(r?.date || '').trim(),
+        time: String(r?.time || '').trim(),
+        durationMinutes: Math.max(5, parseInt(String(r?.durationMinutes || 30), 10) || 30),
+        status: validateAppointmentStatus(r?.status || 'Upcoming'),
+        notes: String(r?.notes || '').trim(),
+        createdDate: String(r?.createdDate || '').trim() || new Date().toISOString(),
+        updatedDate: new Date().toISOString(),
+        calendarEventId: String(r?.calendarEventId || '').trim(),
+        originalAppointmentId: String(r?.originalAppointmentId || '').trim(),
+        reminder24hSent: Boolean(r?.reminder24hSent),
+        reminder1hSent: Boolean(r?.reminder1hSent),
+        missedAlertSent: Boolean(r?.missedAlertSent),
+      };
+    });
+    await replaceTabRows(token, id, SHEET_TABS.APPOINTMENTS, 'Q', clean.map(appointmentToRow));
+    return { tabName, count: clean.length, appointments: clean };
   },
 };

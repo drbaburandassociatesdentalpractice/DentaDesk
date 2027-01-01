@@ -192,3 +192,33 @@ test('doctor and category color helpers assign distinct colors consistently', ()
   assert.equal(getDoctorColor('DOC-001', doctors).hex, getDoctorColor('Dr. Babur', doctors).hex);
   assert.notEqual(getCategoryColor('Ortho').hex, getCategoryColor('General').hex);
 });
+
+test('detectPendingAlerts honors disabled toggles and custom gracePeriodMinutes', () => {
+  const patientsById = new Map([[patient.patientId, patient]]);
+  const nowMs = zonedDateTimeToUtcMs('2026-12-26', '17:20', tz);
+  const appts = [
+    makeAppt({ appointmentId: 'APT-0010', date: '2026-12-26', time: '17:00' }), // 20m past
+    makeAppt({ appointmentId: 'APT-0011', date: '2026-12-26', time: '17:30' }), // 10m away
+  ];
+
+  // With 15m grace period and 15m reminders disabled, APT-0010 is missed and APT-0011 should not fire 15m
+  const res = detectPendingAlerts({
+    appointments: appts,
+    patientsById,
+    existingNotifications: [],
+    settings: {
+      timeZone: tz,
+      gracePeriodMinutes: 15,
+      reminder24hEnabled: false,
+      reminder1hEnabled: false,
+      reminder15mEnabled: false,
+      missedAlertsEnabled: true,
+    },
+    nowMs,
+  });
+
+  assert.equal(res.newlyMissedAppointments.length, 1);
+  assert.equal(res.newlyMissedAppointments[0].appointmentId, 'APT-0010');
+  assert.equal(res.alertsToCreate.length, 1);
+  assert.equal(res.alertsToCreate[0].type, 'missed');
+});

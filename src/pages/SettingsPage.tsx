@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   RefreshCw,
+  Table2,
   UserPlus,
 } from 'lucide-react';
 import type {
@@ -33,6 +34,7 @@ interface SettingsPageProps {
   onUpdateUser: (user: UserRecord, patch: Partial<UserRecord>) => Promise<void>;
   onReconnectSpreadsheet: () => void;
   onRefreshCalendars: () => Promise<void>;
+  onOpenSheetEditor?: () => void;
 }
 
 type SettingsTab = 'google' | 'appointments' | 'notifications' | 'users' | 'automation';
@@ -50,6 +52,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onUpdateUser,
   onReconnectSpreadsheet,
   onRefreshCalendars,
+  onOpenSheetEditor,
 }) => {
   const isAdmin = currentUserRole === 'Administrator';
   const [tab, setTab] = useState<SettingsTab>('google');
@@ -188,16 +191,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <h2 className="text-sm font-semibold text-slate-900">Connected Spreadsheet</h2>
               <p className="mt-1 text-sm font-medium text-slate-800">{settings.spreadsheetName}</p>
               <p className="mt-0.5 font-mono text-xs text-slate-500 break-all">{settings.spreadsheetId}</p>
-              <div className="mt-2 flex flex-wrap gap-3 text-xs font-medium">
+              <div className="mt-2 flex flex-wrap items-center gap-3 text-xs font-medium">
                 <a
                   href={`https://docs.google.com/spreadsheets/d/${settings.spreadsheetId}`}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 text-[#173782] hover:underline"
                 >
                   Open in Google Sheets
                   <ExternalLink className="h-3 w-3" />
                 </a>
+                {onOpenSheetEditor && (currentUserRole === 'Administrator' || currentUserRole === 'Reception') && (
+                  <button
+                    type="button"
+                    onClick={onOpenSheetEditor}
+                    className="inline-flex items-center gap-1 text-[#173782] hover:underline"
+                  >
+                    <Table2 className="h-3 w-3" />
+                    Edit Sheet in App
+                  </button>
+                )}
                 {isAdmin && (
                   <button
                     type="button"
@@ -334,6 +347,28 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
           </div>
 
+          <div className="border-t border-slate-100 pt-4">
+            <label className="flex items-start gap-3 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!isAdmin}
+                checked={draft.allowDoctorNotes !== false}
+                onChange={(e) =>
+                  setDraft((p) => ({ ...p, allowDoctorNotes: e.target.checked }))
+                }
+                className="mt-0.5 rounded border-slate-300"
+              />
+              <span>
+                <span className="font-medium text-slate-900 block">
+                  Allow Doctor-role accounts to post &amp; delete patient notes
+                </span>
+                <span className="text-xs text-slate-500">
+                  When unchecked, only Administrators and Reception staff can add or remove notes on patient profiles. Staff can still attribute notes to a doctor using the &ldquo;Posted by&rdquo; dropdown.
+                </span>
+              </span>
+            </label>
+          </div>
+
           {isAdmin && (
             <button
               type="button"
@@ -344,11 +379,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   defaultDurationMinutes: draft.defaultDurationMinutes,
                   gracePeriodMinutes: draft.gracePeriodMinutes,
                   timeZone: draft.timeZone,
+                  allowDoctorNotes: draft.allowDoctorNotes !== false,
                 })
               }
               className="rounded-lg bg-[#173782] px-5 py-2 text-sm font-semibold text-white hover:bg-[#122b68] disabled:opacity-60"
             >
-              Save Appointment Settings
+              Save Appointment &amp; Note Settings
             </button>
           )}
         </div>

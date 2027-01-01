@@ -2,12 +2,16 @@ import React, { useMemo } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  CalendarClock,
   CalendarPlus,
   Check,
   Clock,
+  Eye,
   Share2,
+  Trash2,
   Upload,
   UserPlus,
+  UserX,
 } from 'lucide-react';
 import type {
   Appointment,
@@ -30,6 +34,7 @@ import {
 } from '../utils/appointmentLogic';
 import { getCategoryColor, getDoctorColor } from '../utils/colorUtils';
 import { AppointmentStatusLabel, CategoryLabel, DoctorLabel } from '../components/StatusLabels';
+import { RowActionsMenu, type RowActionItem } from '../components/RowActionsMenu';
 
 export type AppointmentsQuickTab = 'today' | 'tomorrow' | 'upcoming' | 'past' | 'missed' | 'calendar';
 
@@ -46,6 +51,7 @@ interface DashboardPageProps {
   onViewPatient: (patientId: string) => void;
   onUpdateAppointmentStatus: (appt: Appointment, status: Appointment['status']) => void;
   onRescheduleAppointment: (appt: Appointment) => void;
+  onDeleteAppointment?: (appt: Appointment) => void;
   onOpenNotifications: () => void;
   onShareToday: () => void;
   onOpenPatientsFilter: (opts: {
@@ -69,6 +75,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onViewPatient,
   onUpdateAppointmentStatus,
   onRescheduleAppointment,
+  onDeleteAppointment,
   onOpenNotifications,
   onShareToday,
   onOpenPatientsFilter,
@@ -168,7 +175,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="text-xs text-slate-500 font-mono tabular-nums">
             {appt.patientId}
             {patient?.fileNumber && (
-              <span className="text-slate-400"> · File #{patient.fileNumber}</span>
+              <span className="text-slate-400"> · Old ID #{patient.fileNumber}</span>
             )}
             {patient && (
               <>
@@ -197,27 +204,52 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <AppointmentStatusLabel status={appt.status} />
         </td>
         <td className="px-4 py-3 text-right whitespace-nowrap">
-          <div className="inline-flex items-center gap-2 text-xs font-medium">
-            {appt.status === 'Upcoming' && (
-              <button
-                type="button"
-                onClick={() => onUpdateAppointmentStatus(appt, 'Completed')}
-                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-700 hover:bg-emerald-100"
-              >
-                <Check className="h-3.5 w-3.5" />
-                Complete
-              </button>
-            )}
-            {canManage && (appt.status === 'Upcoming' || appt.status === 'Missed') && (
-              <button
-                type="button"
-                onClick={() => onRescheduleAppointment(appt)}
-                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-slate-700 hover:bg-slate-50"
-              >
-                Reschedule
-              </button>
-            )}
-          </div>
+          {(() => {
+            const menuItems: RowActionItem[] = [
+              {
+                label: 'View Patient',
+                icon: <Eye className="h-3.5 w-3.5" />,
+                onClick: () => onViewPatient(appt.patientId),
+              },
+            ];
+            if (canManage && (appt.status === 'Upcoming' || appt.status === 'Missed')) {
+              menuItems.push({
+                label: 'Reschedule',
+                icon: <CalendarClock className="h-3.5 w-3.5" />,
+                onClick: () => onRescheduleAppointment(appt),
+              });
+            }
+            if (appt.status === 'Missed') {
+              menuItems.push({
+                label: 'Mark Completed',
+                icon: <Check className="h-3.5 w-3.5" />,
+                onClick: () => onUpdateAppointmentStatus(appt, 'Completed'),
+              });
+            }
+            if (canManage && onDeleteAppointment) {
+              menuItems.push({
+                label: 'Move to Trash',
+                icon: <Trash2 className="h-3.5 w-3.5" />,
+                danger: true,
+                dividerAbove: true,
+                onClick: () => onDeleteAppointment(appt),
+              });
+            }
+            return (
+              <RowActionsMenu
+                ariaLabel={`Actions for ${appt.patientName}`}
+                primaryAction={
+                  appt.status === 'Upcoming'
+                    ? {
+                        label: 'Complete',
+                        onClick: () => onUpdateAppointmentStatus(appt, 'Completed'),
+                      }
+                    : undefined
+                }
+                items={menuItems}
+              />
+            );
+          })()}
         </td>
       </tr>
     );
@@ -367,47 +399,113 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         ))}
       </div>
 
-      {/* Quick Follow-Up Strip + Category / Doctor Color Key */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3">
-        <div className="flex flex-wrap items-center gap-4 text-xs">
+      {/* Follow-Up Insights — 3 calm clinical summary cards */}
+      <div className="space-y-2.5">
+        <div className="grid gap-3 sm:grid-cols-3">
           <button
             type="button"
             onClick={() => onOpenPatientsFilter({ status: 'Active', category: 'All', inactivity: 'month' })}
-            className="inline-flex items-center gap-1.5 font-semibold text-amber-800 hover:underline"
+            className="group flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3.5 text-left transition-colors hover:border-slate-300 hover:bg-slate-50/70"
           >
-            <Clock className="h-3.5 w-3.5 text-amber-600" />
-            Not visited &gt; 1 month: <span className="tabular-nums">{stats.overdueMonth}</span>
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${
+                  stats.overdueMonth > 0
+                    ? 'bg-amber-50 text-amber-700 border border-amber-200/70'
+                    : 'bg-slate-100 text-slate-500 border border-slate-200/70'
+                }`}
+              >
+                <Clock className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-500 truncate">Overdue Follow-ups</p>
+                <p className="mt-0.5 text-xs text-slate-400 truncate">Active, &gt; 1 month since visit</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className={`text-2xl font-bold tabular-nums ${
+                  stats.overdueMonth > 0 ? 'text-amber-700' : 'text-slate-700'
+                }`}
+              >
+                {stats.overdueMonth}
+              </span>
+              <ArrowRight className="h-4 w-4 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-[#173782]" />
+            </div>
           </button>
+
           <button
             type="button"
             onClick={() => onOpenPatientsFilter({ status: 'All', category: 'All', inactivity: 'never' })}
-            className="inline-flex items-center gap-1.5 font-semibold text-slate-700 hover:text-[#173782] hover:underline"
+            className="group flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3.5 text-left transition-colors hover:border-slate-300 hover:bg-slate-50/70"
           >
-            Never visited: <span className="tabular-nums">{stats.neverVisited}</span>
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200/70 bg-slate-100 text-slate-600">
+                <UserX className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-500 truncate">Never Visited</p>
+                <p className="mt-0.5 text-xs text-slate-400 truncate">No completed visit logged</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-2xl font-bold tabular-nums text-slate-800">
+                {stats.neverVisited}
+              </span>
+              <ArrowRight className="h-4 w-4 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-[#173782]" />
+            </div>
           </button>
+
           <button
             type="button"
             onClick={() => onOpenAppointmentsTab('missed')}
-            className="inline-flex items-center gap-1.5 font-semibold text-red-700 hover:underline"
+            className="group flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3.5 text-left transition-colors hover:border-slate-300 hover:bg-slate-50/70"
           >
-            <AlertCircle className="h-3.5 w-3.5 text-red-600" />
-            Missed list: <span className="tabular-nums">{stats.missedAppts}</span>
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border ${
+                  stats.missedAppts > 0
+                    ? 'border-red-200/70 bg-red-50 text-red-600'
+                    : 'border-slate-200/70 bg-slate-100 text-slate-500'
+                }`}
+              >
+                <AlertCircle className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-500 truncate">Missed Appointments</p>
+                <p className="mt-0.5 text-xs text-slate-400 truncate">
+                  {stats.missedAppts > 0 ? 'Needs follow-up or reschedule' : 'All caught up'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className={`text-2xl font-bold tabular-nums ${
+                  stats.missedAppts > 0 ? 'text-red-600' : 'text-slate-700'
+                }`}
+              >
+                {stats.missedAppts}
+              </span>
+              <ArrowRight className="h-4 w-4 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-[#173782]" />
+            </div>
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <span className={`h-2.5 w-2.5 rounded-full ${orthoTheme.dotClass}`} />
+        {/* Subtle Category & Doctor Color Key */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-1 text-[11px] text-slate-500">
+          <span className="font-medium uppercase tracking-wider text-slate-400">Legend</span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+            <span className={`h-2 w-2 rounded-full ${orthoTheme.dotClass}`} />
             Ortho
           </span>
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <span className={`h-2.5 w-2.5 rounded-full ${generalTheme.dotClass}`} />
+          <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+            <span className={`h-2 w-2 rounded-full ${generalTheme.dotClass}`} />
             General
           </span>
-          {doctors.filter((d) => d.status === 'Active').slice(0, 4).map((d) => {
+          {doctors.filter((d) => d.status === 'Active').slice(0, 5).map((d) => {
             const theme = getDoctorColor(d.doctorId, doctors);
             return (
-              <span key={d.doctorId} className="inline-flex items-center gap-1.5">
+              <span key={d.doctorId} className="inline-flex items-center gap-1.5 text-slate-600">
                 <span className={`h-3 w-1 rounded-full ${theme.barClass}`} />
                 {d.doctorName}
               </span>

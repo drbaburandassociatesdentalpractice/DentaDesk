@@ -27,9 +27,11 @@ export const IMPORT_FIELD_ALIASES: Record<ImportFieldKey, string[]> = {
     'mrn',
   ],
   fileNumber: [
+    'old id number',
+    'old id no',
+    'old id',
     'file no',
     'file number',
-    'old id',
     'old file no',
     'old file number',
     'manual id',
@@ -267,6 +269,64 @@ export function generateNextPatientId(existingIds: Iterable<string>): string {
     candidate += 1;
   }
   return formatPatientId(candidate);
+}
+
+export function generateNextFamilyId(existingIds: Iterable<string>): string {
+  let maxNum = 0;
+  const used = new Set<string>();
+  for (const id of existingIds) {
+    const trimmed = id.trim();
+    if (!trimmed) continue;
+    used.add(trimmed.toUpperCase());
+    const match = trimmed.match(/^FAM-(\d+)$/i);
+    if (match) {
+      const n = parseInt(match[1], 10) || 0;
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  let candidate = maxNum + 1;
+  while (used.has(`FAM-${String(candidate).padStart(3, '0')}`)) {
+    candidate += 1;
+  }
+  return `FAM-${String(candidate).padStart(3, '0')}`;
+}
+
+export function generateNextTrashId(): string {
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `TRSH-${Date.now()}-${rand}`;
+}
+
+export function findDuplicatePatientId(
+  patients: Patient[],
+  candidateId: string,
+  excludePatientId?: string
+): Patient | null {
+  const target = candidateId.trim().toUpperCase();
+  if (!target) return null;
+  const exclude = excludePatientId ? excludePatientId.trim().toUpperCase() : '';
+  for (const p of patients) {
+    const pid = p.patientId.trim().toUpperCase();
+    if (exclude && pid === exclude) continue;
+    if (pid === target) return p;
+  }
+  return null;
+}
+
+export function findDuplicateOldIdNumber(
+  patients: Patient[],
+  candidateOldId: string,
+  excludePatientId?: string
+): Patient | null {
+  const target = candidateOldId.trim().toUpperCase();
+  if (!target) return null;
+  const exclude = excludePatientId ? excludePatientId.trim().toUpperCase() : '';
+  for (const p of patients) {
+    const pid = p.patientId.trim().toUpperCase();
+    if (exclude && pid === exclude) continue;
+    const existingOld = (p.fileNumber || '').trim().toUpperCase();
+    if (existingOld && existingOld === target) return p;
+  }
+  return null;
 }
 
 /**
@@ -573,12 +633,17 @@ export function getAllPatientPhones(patient: Patient): string[] {
   return list;
 }
 
-export function matchesPatientSearch(patient: Patient, query: string): boolean {
+export function matchesPatientSearch(
+  patient: Patient,
+  query: string,
+  familyName?: string
+): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (patient.patientId.toLowerCase().includes(q)) return true;
   if (patient.fileNumber && patient.fileNumber.toLowerCase().includes(q)) return true;
   if (patient.patientName.toLowerCase().includes(q)) return true;
+  if (familyName && familyName.toLowerCase().includes(q)) return true;
   const qDigits = q.replace(/\D/g, '');
   const phones = getAllPatientPhones(patient);
   return phones.some((ph) => {
@@ -636,7 +701,10 @@ export function buildErrorReportCsv(rows: ValidatedImportRow[]): string {
   return lines.join('\r\n');
 }
 
-export function buildPatientsBackupCsv(patients: Patient[]): string {
+export function buildPatientsBackupCsv(
+  patients: Patient[],
+  familiesById?: Map<string, string>
+): string {
   const headers = [
     'Patient ID',
     'Patient Name',
@@ -648,7 +716,9 @@ export function buildPatientsBackupCsv(patients: Patient[]): string {
     'Status',
     'Added Date',
     'Updated Date',
-    'File No. / Old ID',
+    'Old ID number',
+    'Family ID',
+    'Family Name',
   ];
   const lines = [headers.map(escapeCsvCell).join(',')];
   for (const p of patients) {
@@ -665,6 +735,8 @@ export function buildPatientsBackupCsv(patients: Patient[]): string {
         p.addedDate,
         p.updatedDate,
         p.fileNumber || '',
+        p.familyId || '',
+        p.familyId && familiesById ? familiesById.get(p.familyId) || '' : '',
       ]
         .map(escapeCsvCell)
         .join(',')
