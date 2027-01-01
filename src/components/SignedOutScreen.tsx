@@ -157,7 +157,7 @@ export const SignedOutScreen: React.FC<SignedOutScreenProps> = ({
               </div>
 
               <p className="mt-4 text-center text-xs text-slate-500">
-                No passwords stored. Access tokens stay strictly in memory during your session.
+                No passwords stored. Your session stays signed in on this device until you sign out.
               </p>
             </div>
           </div>

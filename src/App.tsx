@@ -33,16 +33,19 @@ import type {
   VisitInactivityFilter,
 } from './types';
 import {
+  auth,
   clearAccessToken,
   googleSignIn,
   initAuth,
   logout,
+  reconnectGoogleSession,
 } from './services/auth';
 import { ApiError, clinicApi, type CalendarOption } from './services/api';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { generateNextPatientId } from './utils/patientLogic';
 import { getLocalDateString } from './utils/appointmentLogic';
 import { SignedOutScreen } from './components/SignedOutScreen';
+import { SessionReconnectScreen } from './components/SessionReconnectScreen';
 import { SpreadsheetSetupScreen } from './components/SpreadsheetSetupScreen';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { LiveAlertPopup } from './components/LiveAlertPopup';
@@ -98,9 +101,16 @@ export default function App() {
   // Auth state
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [needsAuth, setNeedsAuth] = useState(true);
+  const [needsReconnect, setNeedsReconnect] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const userEmailRef = useRef<string | null>(null);
+  const bootstrappedTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    userEmailRef.current = user?.email ?? null;
+  }, [user?.email]);
 
   // Workspace / Sheets state
   const [bootstrapping, setBootstrapping] = useState(false);
@@ -164,82 +174,144 @@ export default function App() {
     }, 5000);
   }, []);
 
+  const handleSessionExpired = useCallback((message: string) => {
+    clearAccessToken();
+    bootstrappedTokenRef.current = null;
+    if (auth.currentUser) {
+      setUser(auth.currentUser);
+      setNeedsAuth(false);
+      setNeedsReconnect(true);
+      setAuthNotice(message);
+    } else {
+      setUser(null);
+      setNeedsReconnect(false);
+      setNeedsAuth(true);
+      setAuthNotice(message);
+    }
+  }, []);
+
   const handleApiError = useCallback(
     (err: unknown, fallback: string) => {
       if (err instanceof ApiError && err.status === 401) {
-        clearAccessToken();
-        setNeedsAuth(true);
-        setAuthNotice('Your Google session expired. Please sign in again to continue.');
+        handleSessionExpired(
+          'Your Google access token expired after about 1 hour. Click Continue below to refresh it — you are still signed in.'
+        );
         return;
       }
       const message = err instanceof Error ? err.message : fallback;
       showToast('error', message);
     },
-    [showToast]
+    [handleSessionExpired, showToast]
   );
 
   // Bootstrap connected spreadsheet after sign-in
-  const bootstrapWorkspace = useCallback(async (emailOverride?: string | null) => {
-    setBootstrapping(true);
-    setSetupError(null);
-    setConnectionError(null);
-    try {
-      const accountEmail = emailOverride ?? user?.email ?? null;
-      const rememberedId = readRememberedSpreadsheetId(accountEmail);
-      const boot = await clinicApi.bootstrap(rememberedId);
-      setCalendars(boot.calendars || []);
+  const bootstrapWorkspace = useCallback(
+    async (emailOverride?: string | null) => {
+      setBootstrapping(true);
+      setSetupError(null);
+      setConnectionError(null);
+      try {
+        const accountEmail = emailOverride ?? userEmailRef.current ?? null;
+        const rememberedId = readRememberedSpreadsheetId(accountEmail);
+        const boot = await clinicApi.bootstrap(rememberedId);
+        setCalendars(boot.calendars || []);
 
-      if (!boot.spreadsheet) {
-        setNeedsSpreadsheetSetup(true);
-        setSpreadsheetId(null);
-        setClinicData(null);
-        return;
-      }
+        if (!boot.spreadsheet) {
+          setNeedsSpreadsheetSetup(true);
+          setSpreadsheetId(null);
+          setClinicData(null);
+          return;
+        }
 
-      saveRememberedSpreadsheetId(boot.spreadsheet.id, boot.user?.email || accountEmail);
-      setSpreadsheetId(boot.spreadsheet.id);
-      setNeedsSpreadsheetSetup(false);
-      setLoadingData(true);
-      const data = await clinicApi.fetchAllData(boot.spreadsheet.id);
-      setClinicData(data);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        clearAccessToken();
-        setNeedsAuth(true);
-        setAuthNotice('Please sign in with Google to reconnect your clinic database.');
-      } else {
+        saveRememberedSpreadsheetId(boot.spreadsheet.id, boot.user?.email || accountEmail);
+        setSpreadsheetId(boot.spreadsheet.id);
         setNeedsSpreadsheetSetup(false);
-        setConnectionError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to open your Google Sheets database. Please retry.'
-        );
+        setLoadingData(true);
+        const data = await clinicApi.fetchAllData(boot.spreadsheet.id);
+        setClinicData(data);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          handleSessionExpired(
+            'Your Google access token expired. Click Continue below to reconnect Google Sheets — you are still signed in.'
+          );
+        } else {
+          setNeedsSpreadsheetSetup(false);
+          setConnectionError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to open your Google Sheets database. Please retry.'
+          );
+        }
+      } finally {
+        setBootstrapping(false);
+        setLoadingData(false);
       }
-    } finally {
-      setBootstrapping(false);
-      setLoadingData(false);
-    }
-  }, [user?.email]);
+    },
+    [handleSessionExpired]
+  );
 
-  // Auth listener
+  // Auth listener (runs once so reloads never double-bootstrap)
   useEffect(() => {
     const unsubscribe = initAuth(
-      (signedInUser) => {
+      (signedInUser, token) => {
         setUser(signedInUser);
         setNeedsAuth(false);
+        setNeedsReconnect(false);
+        setAuthNotice(null);
         setIsCheckingAuth(false);
-        void bootstrapWorkspace(signedInUser.email);
+        if (bootstrappedTokenRef.current !== token) {
+          bootstrappedTokenRef.current = token;
+          void bootstrapWorkspace(signedInUser.email);
+        }
       },
       () => {
+        bootstrappedTokenRef.current = null;
         setUser(null);
+        setNeedsReconnect(false);
         setNeedsAuth(true);
         setIsCheckingAuth(false);
         setClinicData(null);
+        setConnectionError(null);
+      },
+      (signedInUser) => {
+        bootstrappedTokenRef.current = null;
+        setUser(signedInUser);
+        setNeedsAuth(false);
+        setNeedsReconnect(true);
+        setIsCheckingAuth(false);
         setConnectionError(null);
       }
     );
     return unsubscribe;
   }, [bootstrapWorkspace]);
+
+  const formatAuthError = (err: unknown) => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : '';
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+
+    if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+      return `This domain ("${host}") is not authorized for Google Sign-In. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`;
+    }
+    if (code === 'auth/popup-blocked') {
+      return 'Sign-in pop-up was blocked by the browser. Please allow pop-ups for this site and try again.';
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return 'Sign-in pop-up was closed before finishing. Please try again.';
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Network error during Google sign-in. Check your internet connection and try again.';
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return 'Google Sign-In is not enabled for this Firebase project.';
+    }
+    return code || msg
+      ? `Could not complete Google sign-in (${code || msg}).`
+      : 'Could not complete Google sign-in. Please try again.';
+  };
 
   const handleSignIn = async () => {
     setIsSigningIn(true);
@@ -248,43 +320,40 @@ export default function App() {
       const res = await googleSignIn();
       setUser(res.user);
       setNeedsAuth(false);
+      setNeedsReconnect(false);
+      bootstrappedTokenRef.current = res.accessToken;
       await bootstrapWorkspace(res.user.email);
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      const msg = err instanceof Error ? err.message : '';
-      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      setAuthNotice(formatAuthError(err));
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
 
-      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-        setAuthNotice(
-          `This domain ("${host}") is not authorized for Google Sign-In. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains, then try again.`
-        );
-      } else if (code === 'auth/popup-blocked') {
-        setAuthNotice('Sign-in pop-up was blocked by the browser. Please allow pop-ups for this site and try again.');
-      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthNotice('Sign-in pop-up was closed before finishing. Please try again.');
-      } else if (code === 'auth/network-request-failed') {
-        setAuthNotice('Network error during Google sign-in. Check your internet connection and try again.');
-      } else if (code === 'auth/operation-not-allowed') {
-        setAuthNotice('Google Sign-In is not enabled for this Firebase project.');
-      } else {
-        setAuthNotice(
-          code || msg
-            ? `Could not complete Google sign-in (${code || msg}).`
-            : 'Could not complete Google sign-in. Please try again.'
-        );
-      }
+  const handleReconnect = async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const res = await reconnectGoogleSession(user?.email);
+      setUser(res.user);
+      setNeedsAuth(false);
+      setNeedsReconnect(false);
+      bootstrappedTokenRef.current = res.accessToken;
+      await bootstrapWorkspace(res.user.email);
+    } catch (err) {
+      setAuthNotice(formatAuthError(err));
     } finally {
       setIsSigningIn(false);
     }
   };
 
   const handleLogout = async () => {
+    bootstrappedTokenRef.current = null;
     await logout();
     setUser(null);
+    setNeedsReconnect(false);
     setNeedsAuth(true);
+    setAuthNotice(null);
     setClinicData(null);
     setSpreadsheetId(null);
     setNeedsSpreadsheetSetup(false);
@@ -1230,6 +1299,22 @@ export default function App() {
         onSignIn={handleSignIn}
         isSigningIn={isSigningIn}
         notice={authNotice}
+      />
+    );
+  }
+
+  // Signed-in user whose ~1-hour Google Workspace token expired
+  if (needsReconnect && user) {
+    return (
+      <SessionReconnectScreen
+        displayName={user.displayName}
+        email={user.email || ''}
+        photoURL={user.photoURL}
+        isReconnecting={isSigningIn}
+        notice={authNotice}
+        onReconnect={() => void handleReconnect()}
+        onSwitchAccount={() => void handleSignIn()}
+        onLogout={() => void handleLogout()}
       />
     );
   }
