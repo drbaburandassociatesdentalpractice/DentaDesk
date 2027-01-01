@@ -519,7 +519,7 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
       {/* Create / Edit Family Modal */}
       {formOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/45 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="family-modal-title"
@@ -666,7 +666,7 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
       {/* Add Member Picker Modal */}
       {pickerFamily && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/45 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-member-title"

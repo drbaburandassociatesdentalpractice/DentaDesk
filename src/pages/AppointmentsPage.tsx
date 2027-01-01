@@ -555,7 +555,8 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
           )}
 
           {calendarMode === 'week' && (
-            <div className="grid grid-cols-1 divide-y divide-slate-200 md:grid-cols-7 md:divide-x md:divide-y-0">
+            <div className="overflow-x-auto">
+              <div className="grid grid-cols-1 divide-y divide-slate-200 md:min-w-[820px] md:grid-cols-7 md:divide-x md:divide-y-0">
               {weekDates.map((dStr) => {
                 const dayAppts = sortAppointmentsChronologically(
                   baseFiltered.filter((a) => a.date === dStr && a.status !== 'Rescheduled'),
@@ -622,11 +623,13 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
 
           {calendarMode === 'month' && (
-            <div>
+            <div className="overflow-x-auto">
+              <div className="min-w-[680px]">
               <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50 text-center text-xs font-semibold text-slate-600">
                 {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
                   <div key={day} className="py-2">
@@ -687,6 +690,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                     </button>
                   );
                 })}
+              </div>
               </div>
             </div>
           )}

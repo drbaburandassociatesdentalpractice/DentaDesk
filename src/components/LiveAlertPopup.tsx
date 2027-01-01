@@ -38,7 +38,7 @@ export const LiveAlertPopup: React.FC<LiveAlertPopupProps> = ({
 
   return (
     <div
-      className="fixed bottom-4 right-4 z-40 w-[calc(100vw-2rem)] max-w-sm rounded-xl border bg-white shadow-xl transition-all"
+      className="fixed bottom-4 right-4 z-[90] w-[calc(100vw-2rem)] max-w-sm rounded-xl border bg-white shadow-xl transition-all"
       style={{ borderColor: isMissed ? '#fecaca' : '#fde68a' }}
       role="alertdialog"
       aria-live="assertive"

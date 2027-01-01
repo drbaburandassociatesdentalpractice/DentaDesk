@@ -18,6 +18,12 @@
     color: #0f172a;
     background-color: #ffffff;
     -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+    margin: 0;
   }
 
   button,

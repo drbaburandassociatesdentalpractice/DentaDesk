@@ -191,7 +191,7 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/45 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="patient-profile-title"

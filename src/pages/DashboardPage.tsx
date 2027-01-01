@@ -374,26 +374,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       </div>
 
       {/* Clickable Statistics strip with color accent bars */}
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 sm:grid-cols-4 lg:grid-cols-8">
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 sm:grid-cols-4 2xl:grid-cols-8">
         {statCards.map((item) => (
           <button
             key={item.label}
             type="button"
             onClick={item.onClick}
             title={item.hint}
-            className="group relative bg-white px-4 py-3.5 text-left transition-colors hover:bg-slate-50 focus:z-10 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-[#173782]"
+            className="group relative min-w-0 bg-white px-3.5 py-3.5 text-left transition-colors hover:bg-slate-50 focus:z-10 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-[#173782]"
           >
             <span
               className="absolute inset-x-0 top-0 h-1"
               style={{ backgroundColor: item.accentHex }}
               aria-hidden="true"
             />
-            <p className="text-xs font-medium text-slate-500 whitespace-nowrap group-hover:text-slate-800">
+            <p className="truncate text-xs font-medium text-slate-500 group-hover:text-slate-800">
               {item.label}
             </p>
             <p className={`mt-1 text-2xl font-bold tabular-nums ${item.color}`}>{item.value}</p>
             <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-slate-400 group-hover:text-[#173782]">
-              View <ArrowRight className="h-3 w-3" />
+              View <ArrowRight className="h-3 w-3 shrink-0" />
             </p>
           </button>
         ))}

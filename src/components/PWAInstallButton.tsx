@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -44,9 +45,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         Install App
       </button>
 
-      {showGuide && (
+      {showGuide && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-900/45 p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Install DentaDesk"
@@ -95,7 +96,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               Got it
             </button>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

@@ -5,8 +5,23 @@ import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   try {
-    registerSW({
-      immediate: false,
+    const updateSW = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        void updateSW(true);
+      },
+      onRegisteredSW(_swUrl, registration) {
+        if (!registration) return;
+        const checkUpdate = () => {
+          if (navigator.onLine) {
+            void registration.update().catch(() => {});
+          }
+        };
+        window.setInterval(checkUpdate, 15 * 60 * 1000);
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') checkUpdate();
+        });
+      },
       onRegisterError() {
         // Non-fatal in sandboxed iframe environments
       },

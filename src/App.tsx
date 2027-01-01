@@ -1353,15 +1353,15 @@ export default function App() {
   ];
 
   const renderSidebarContent = () => (
-    <div className="flex h-full flex-col">
-      <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-5">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-16 shrink-0 items-center gap-2.5 border-b border-slate-200 px-5">
         <img src="/icon.svg" alt="DentaDesk" className="h-8 w-8 rounded-lg shrink-0" />
         <span className="text-lg font-bold tracking-tight text-[#173782] whitespace-nowrap">
           DentaDesk
         </span>
       </div>
 
-      <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Main navigation">
+      <nav className="min-h-0 flex-1 overflow-y-auto space-y-1 px-3 py-4" aria-label="Main navigation">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = route === item.id;
@@ -1417,7 +1417,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="border-t border-slate-200 p-3 space-y-2.5">
+      <div className="shrink-0 border-t border-slate-200 p-3 space-y-2.5">
         <PWAInstallButton compact fullWidth />
         <div className="px-2">
           <p className="truncate text-xs font-medium text-slate-900">
@@ -1440,23 +1440,23 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-50 flex">
       {/* Desktop sidebar */}
-      <aside className="hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col border-r border-slate-200 bg-white sticky top-0 h-screen">
+      <aside className="hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col border-r border-slate-200 bg-white sticky top-0 h-screen max-h-dvh overflow-hidden z-30">
         {renderSidebarContent()}
       </aside>
 
       {/* Mobile slide-out drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="fixed inset-0 z-[80] flex lg:hidden">
           <div
             className="fixed inset-0 bg-slate-900/40"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative flex w-64 max-w-[82vw] flex-col bg-white shadow-xl">
+          <aside className="relative flex h-full max-h-dvh w-64 max-w-[82vw] flex-col overflow-hidden bg-white shadow-xl">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
               aria-label="Close navigation menu"
-              className="absolute right-3 top-4 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              className="absolute right-3 top-4 z-10 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
             >
               <X className="h-5 w-5" />
             </button>
@@ -1490,9 +1490,9 @@ export default function App() {
               type="button"
               disabled={loadingData || !isOnline}
               onClick={refreshData}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingData ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${loadingData ? 'animate-spin' : ''}`} />
               Sync Sheets
             </button>
           </div>
