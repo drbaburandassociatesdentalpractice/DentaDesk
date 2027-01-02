@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
 import {
   ArrowUpDown,
   Download,
   Edit2,
+  FileSpreadsheet,
   Power,
   Search,
   Table2,
@@ -22,6 +24,7 @@ import type {
 } from '../types';
 import {
   buildPatientsBackupCsv,
+  buildPatientsExportMatrix,
   matchesPatientSearch,
 } from '../utils/patientLogic';
 import {
@@ -184,6 +187,45 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleExportExcel = () => {
+    const familyNames = new Map<string, string>();
+    for (const [id, fam] of familiesById.entries()) {
+      familyNames.set(id, fam.familyName);
+    }
+    const matrix = buildPatientsExportMatrix(filtered, familyNames, true);
+    const ws = XLSX.utils.aoa_to_sheet(matrix);
+    // Keep phone columns (E:H) formatted as text to preserve leading zeros
+    for (let r = 1; r < matrix.length; r++) {
+      for (const c of [4, 5, 6, 7]) {
+        const ref = XLSX.utils.encode_cell({ r, c });
+        if (ws[ref]) {
+          ws[ref].t = 's';
+          ws[ref].z = '@';
+        }
+      }
+    }
+    ws['!cols'] = [
+      { wch: 12 },
+      { wch: 24 },
+      { wch: 11 },
+      { wch: 10 },
+      { wch: 15 },
+      { wch: 15 },
+      { wch: 15 },
+      { wch: 18 },
+      { wch: 26 },
+      { wch: 13 },
+      { wch: 13 },
+      { wch: 30 },
+      { wch: 15 },
+      { wch: 12 },
+      { wch: 18 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'PATIENTS');
+    XLSX.writeFile(wb, `dentadesk-patients-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
   const hasActiveFilters =
     categoryFilter !== 'All' ||
     statusFilter !== 'All' ||
@@ -215,6 +257,15 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
               Edit Sheet
             </button>
           )}
+          <button
+            type="button"
+            disabled={filtered.length === 0}
+            onClick={handleExportExcel}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <FileSpreadsheet className="h-4 w-4 text-emerald-700" />
+            Export Excel
+          </button>
           <button
             type="button"
             disabled={filtered.length === 0}
@@ -321,7 +372,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search by ID, Old ID, name, family, or phone..."
+            placeholder="Search by ID, Old ID, name, phone, email, address, or family..."
             aria-label="Search patients"
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900"
           />

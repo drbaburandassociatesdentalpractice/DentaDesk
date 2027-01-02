@@ -1,5 +1,7 @@
 import React from 'react';
 import { LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ThemeToggle } from './ThemeToggle';
+import type { AppTheme } from '../hooks/useTheme';
 
 interface SessionReconnectScreenProps {
   displayName: string | null;
@@ -7,6 +9,8 @@ interface SessionReconnectScreenProps {
   photoURL: string | null;
   isReconnecting: boolean;
   notice: string | null;
+  theme?: AppTheme;
+  onToggleTheme?: () => void;
   onReconnect: () => void;
   onSwitchAccount: () => void;
   onLogout: () => void;
@@ -18,6 +22,8 @@ export const SessionReconnectScreen: React.FC<SessionReconnectScreenProps> = ({
   photoURL,
   isReconnecting,
   notice,
+  theme = 'light',
+  onToggleTheme,
   onReconnect,
   onSwitchAccount,
   onLogout,
@@ -33,9 +39,12 @@ export const SessionReconnectScreen: React.FC<SessionReconnectScreenProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-6 py-12">
       <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
-        <div className="flex items-center gap-2.5">
-          <img src="/icon.svg" alt="DentaDesk" className="h-8 w-8 rounded-lg" />
-          <span className="text-lg font-bold tracking-tight text-[#173782]">DentaDesk</span>
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <img src="/icon.svg" alt="DentaDesk" className="h-8 w-8 rounded-lg" />
+            <span className="text-lg font-bold tracking-tight text-[#173782]">DentaDesk</span>
+          </div>
+          {onToggleTheme && <ThemeToggle theme={theme} onToggle={onToggleTheme} />}
         </div>
 
         <div className="mt-6 flex items-center gap-3.5 rounded-lg border border-slate-200 bg-slate-50 p-3.5">

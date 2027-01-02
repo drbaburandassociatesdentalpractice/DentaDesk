@@ -6,6 +6,8 @@ import {
   Clock,
   Edit2,
   Lock,
+  Mail,
+  MapPin,
   MessageSquarePlus,
   Phone,
   Stethoscope,
@@ -252,6 +254,22 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
                 ))
               )}
             </div>
+            {(patient.emailAddress || patient.address) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                {patient.emailAddress && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                    {patient.emailAddress}
+                  </span>
+                )}
+                {patient.address && (
+                  <span className="inline-flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                    {patient.address}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <button

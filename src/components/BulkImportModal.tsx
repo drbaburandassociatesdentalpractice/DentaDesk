@@ -19,6 +19,7 @@ import type {
 import {
   autoMapImportHeaders,
   buildErrorReportCsv,
+  buildPatientsTemplateMatrix,
   getUnmappedCategories,
   parseCsvText,
   summarizeImport,
@@ -36,14 +37,18 @@ interface BulkImportModalProps {
 
 const MAPPING_FIELDS: Array<{ key: ImportFieldKey; label: string; required?: boolean }> = [
   { key: 'patientId', label: 'Patient ID' },
-  { key: 'fileNumber', label: 'File No. / Old ID (Optional)' },
   { key: 'patientName', label: 'Patient Name', required: true },
   { key: 'category', label: 'Category (Ortho / General)', required: true },
-  { key: 'phone1', label: 'Phone 1 (Primary)' },
+  { key: 'status', label: 'Status (Active / Inactive)' },
+  { key: 'phone1', label: 'Phone 1' },
   { key: 'phone2', label: 'Phone 2' },
   { key: 'phone3', label: 'Phone 3' },
-  { key: 'additionalPhones', label: 'Additional Phone Numbers' },
-  { key: 'status', label: 'Status (Active / Inactive)' },
+  { key: 'additionalPhones', label: 'Other Phone Number' },
+  { key: 'emailAddress', label: 'Email Address' },
+  { key: 'addedDate', label: 'Added Date' },
+  { key: 'updatedDate', label: 'Updated Date' },
+  { key: 'address', label: 'Address' },
+  { key: 'fileNumber', label: 'Old ID number (Optional)' },
 ];
 
 export const BulkImportModal: React.FC<BulkImportModalProps> = ({
@@ -64,11 +69,15 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
     fileNumber: '',
     patientName: '',
     category: '',
+    status: '',
     phone1: '',
     phone2: '',
     phone3: '',
     additionalPhones: '',
-    status: '',
+    emailAddress: '',
+    addedDate: '',
+    updatedDate: '',
+    address: '',
   });
   const [categoryOverrides, setCategoryOverrides] = useState<Record<string, PatientCategory>>({});
   const [duplicateResolution, setDuplicateResolution] = useState<DuplicateResolution>('skip');
@@ -257,6 +266,39 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const downloadExcelTemplate = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const matrix = buildPatientsTemplateMatrix(today);
+    const ws = XLSX.utils.aoa_to_sheet(matrix);
+    // Keep phone columns (E:H) formatted as text so Excel preserves leading zeros
+    for (let r = 1; r < matrix.length; r++) {
+      for (const c of [4, 5, 6, 7]) {
+        const ref = XLSX.utils.encode_cell({ r, c });
+        if (ws[ref]) {
+          ws[ref].t = 's';
+          ws[ref].z = '@';
+        }
+      }
+    }
+    ws['!cols'] = [
+      { wch: 12 },
+      { wch: 24 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 15 },
+      { wch: 15 },
+      { wch: 15 },
+      { wch: 18 },
+      { wch: 26 },
+      { wch: 13 },
+      { wch: 13 },
+      { wch: 30 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'PATIENTS');
+    XLSX.writeFile(wb, 'DentaDesk-Patients-Template.xlsx');
+  };
+
   const executeImport = async () => {
     const records = validatedRows
       .filter((r) => r.errors.length === 0 && r.category !== null && (r.action === 'import' || r.action === 'update'))
@@ -269,6 +311,10 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
         phone2: r.phone2,
         phone3: r.phone3,
         additionalPhones: r.additionalPhones,
+        emailAddress: r.emailAddress,
+        address: r.address,
+        addedDate: r.addedDate || undefined,
+        updatedDate: r.updatedDate || undefined,
         status: r.status,
         action: r.action as 'import' | 'update',
       }));
@@ -440,6 +486,14 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                     <FileSpreadsheet className="h-4 w-4 text-[#173782]" />
                     Select from Google Sheets
                   </button>
+                  <button
+                    type="button"
+                    onClick={downloadExcelTemplate}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download Excel Template
+                  </button>
                 </div>
               </div>
 
@@ -510,11 +564,10 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
               )}
 
               <div className="border-t border-slate-100 pt-4 text-xs text-slate-600">
-                <p className="font-semibold text-slate-800">Recognized columns</p>
+                <p className="font-semibold text-slate-800">Exact Excel / Sheet column order</p>
                 <p className="mt-1">
-                  Patient ID (or ID / Registration Number), Patient Name (or Name / Full Name),
-                  Category (Ortho / General), Phone (or Mobile / Contact), Phone 2, Phone 3,
-                  Additional Phones, and Status (Active / Inactive).
+                  Patient ID, Patient Name, Category, Status, Phone 1, Phone 2, Phone 3, Other Phone
+                  Number, Email Address, Added Date, Updated Date, and Address (optional: Old ID number).
                 </p>
               </div>
             </div>
@@ -623,20 +676,22 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                         <th className="px-3 py-2.5">ID</th>
                         <th className="px-3 py-2.5">Name</th>
                         <th className="px-3 py-2.5">Category</th>
-                        <th className="px-3 py-2.5">Phone Numbers</th>
                         <th className="px-3 py-2.5">Status</th>
+                        <th className="px-3 py-2.5">Phones</th>
+                        <th className="px-3 py-2.5">Email</th>
+                        <th className="px-3 py-2.5">Address</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {validatedRows.slice(0, 25).map((r) => (
                         <tr key={r.rowIndex} className="hover:bg-slate-50/60">
                           <td className="px-3 py-2 text-xs text-slate-500 tabular-nums">{r.rowIndex}</td>
-                          <td className="px-3 py-2 font-mono text-xs tabular-nums text-slate-800">
+                          <td className="px-3 py-2 font-mono text-xs tabular-nums text-slate-800 whitespace-nowrap">
                             {r.resolvedPatientId}
                             {r.idWasGenerated && <span className="ml-1 text-amber-600">(new)</span>}
                           </td>
-                          <td className="px-3 py-2 font-medium text-slate-900">{r.patientName || '—'}</td>
-                          <td className="px-3 py-2">
+                          <td className="px-3 py-2 font-medium text-slate-900 whitespace-nowrap">{r.patientName || '—'}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">
                             {r.category ? (
                               <span className={r.category === 'Ortho' ? 'text-[#173782] font-medium' : 'text-slate-700'}>
                                 {r.category}
@@ -645,10 +700,12 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                               <span className="text-red-600 font-medium">{r.rawCategory || 'Missing'}</span>
                             )}
                           </td>
-                          <td className="px-3 py-2 font-mono text-xs tabular-nums text-slate-700">
-                            {[r.phone1, r.phone2, r.phone3].filter(Boolean).join(', ') || '—'}
+                          <td className="px-3 py-2 text-xs text-slate-700 whitespace-nowrap">{r.status}</td>
+                          <td className="px-3 py-2 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
+                            {[r.phone1, r.phone2, r.phone3, r.additionalPhones].filter(Boolean).join(', ') || '—'}
                           </td>
-                          <td className="px-3 py-2 text-xs text-slate-700">{r.status}</td>
+                          <td className="px-3 py-2 text-xs text-slate-600 whitespace-nowrap">{r.emailAddress || '—'}</td>
+                          <td className="px-3 py-2 text-xs text-slate-600 max-w-[180px] truncate">{r.address || '—'}</td>
                         </tr>
                       ))}
                     </tbody>

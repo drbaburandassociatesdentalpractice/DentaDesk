@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  PATIENT_EXCEL_HEADERS,
   autoMapImportHeaders,
   buildErrorReportCsv,
   buildPatientsBackupCsv,
+  buildPatientsTemplateMatrix,
   findDuplicateOldIdNumber,
   findDuplicatePatientId,
   generateNextFamilyId,
   generateNextPatientId,
+  isValidEmailFormat,
   matchesPatientSearch,
   normalizeCategory,
   normalizePhoneText,
@@ -28,6 +31,8 @@ const sampleExisting: Patient[] = [
     phone3: '',
     additionalPhones: '',
     status: 'Active',
+    emailAddress: 'ahmed.khan@example.com',
+    address: 'Block B, Gulberg, Lahore',
     addedDate: '2026-01-10',
     updatedDate: '2026-01-10',
   },
@@ -183,7 +188,44 @@ test('generateNextFamilyId sequences properly and Old ID number alias maps clean
   assert.equal(mapping.fileNumber, 'Old ID number');
 });
 
-test('buildPatientsBackupCsv uses Old ID number header and includes Family columns', () => {
+test('autoMapImportHeaders matches the exact 12-column Excel format', () => {
+  const mapping = autoMapImportHeaders([...PATIENT_EXCEL_HEADERS]);
+  assert.equal(mapping.patientId, 'Patient ID');
+  assert.equal(mapping.patientName, 'Patient Name');
+  assert.equal(mapping.category, 'Category');
+  assert.equal(mapping.status, 'Status');
+  assert.equal(mapping.phone1, 'Phone 1');
+  assert.equal(mapping.phone2, 'Phone 2');
+  assert.equal(mapping.phone3, 'Phone 3');
+  assert.equal(mapping.additionalPhones, 'Other Phone Number');
+  assert.equal(mapping.emailAddress, 'Email Address');
+  assert.equal(mapping.addedDate, 'Added Date');
+  assert.equal(mapping.updatedDate, 'Updated Date');
+  assert.equal(mapping.address, 'Address');
+});
+
+test('isValidEmailFormat allows empty and valid emails, flags malformed emails', () => {
+  assert.equal(isValidEmailFormat(''), true);
+  assert.equal(isValidEmailFormat('patient@clinic.com'), true);
+  assert.equal(isValidEmailFormat('not-an-email'), false);
+  assert.equal(isValidEmailFormat('bad@domain'), false);
+});
+
+test('buildPatientsTemplateMatrix uses exact 12 headers and includes sample row', () => {
+  const matrix = buildPatientsTemplateMatrix('2027-01-02');
+  assert.deepEqual(matrix[0], [...PATIENT_EXCEL_HEADERS]);
+  assert.equal(matrix.length, 2);
+  assert.equal(matrix[1].length, 12);
+  assert.equal(matrix[1][9], '2027-01-02');
+  assert.equal(matrix[1][10], '2027-01-02');
+});
+
+test('matchesPatientSearch searches by email and address as well as ID/name/phone', () => {
+  assert.equal(matchesPatientSearch(sampleExisting[0], 'ahmed.khan@'), true);
+  assert.equal(matchesPatientSearch(sampleExisting[0], 'gulberg'), true);
+});
+
+test('buildPatientsBackupCsv starts with exact 12 Excel columns and appends Old ID & Family metadata', () => {
   const families = new Map<string, string>([
     ['FAM-001', 'Khan Family'],
   ]);
@@ -192,9 +234,14 @@ test('buildPatientsBackupCsv uses Old ID number header and includes Family colum
     sampleExisting[1],
   ];
   const csv = buildPatientsBackupCsv(patientsWithFamily, families);
-  const header = csv.split('\n')[0];
-  assert.ok(header.includes('Old ID number'));
-  assert.ok(header.includes('Family ID'));
-  assert.ok(header.includes('Family Name'));
-  assert.ok(csv.includes('Khan Family'));
+  const [header, firstRow] = csv.split('\r\n');
+  assert.equal(
+    header,
+    'Patient ID,Patient Name,Category,Status,Phone 1,Phone 2,Phone 3,Other Phone Number,Email Address,Added Date,Updated Date,Address,Old ID number,Family ID,Family Name'
+  );
+  assert.ok(firstRow.includes('ahmed.khan@example.com'));
+  assert.ok(firstRow.includes('Block B, Gulberg, Lahore'));
+  assert.ok(firstRow.includes('F-908'));
+  assert.ok(firstRow.includes('Khan Family'));
 });
+

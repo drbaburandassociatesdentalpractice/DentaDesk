@@ -248,6 +248,8 @@ export const directWorkspaceApi = {
       phone2: string;
       phone3: string;
       additionalPhones: string;
+      emailAddress?: string;
+      address?: string;
       status: PatientStatus;
     }
   ) {
@@ -293,6 +295,8 @@ export const directWorkspaceApi = {
       phone2: normalizePhoneText(payload.phone2),
       phone3: normalizePhoneText(payload.phone3),
       additionalPhones: normalizePhoneText(payload.additionalPhones),
+      emailAddress: String(payload.emailAddress || '').trim(),
+      address: String(payload.address || '').trim(),
       status,
       addedDate: today,
       updatedDate: today,
@@ -351,13 +355,21 @@ export const directWorkspaceApi = {
         payload.additionalPhones !== undefined
           ? normalizePhoneText(payload.additionalPhones)
           : existing.additionalPhones,
+      emailAddress:
+        payload.emailAddress !== undefined
+          ? String(payload.emailAddress || '').trim()
+          : existing.emailAddress || '',
+      address:
+        payload.address !== undefined
+          ? String(payload.address || '').trim()
+          : existing.address || '',
       status: payload.status ? validatePatientStatus(payload.status) : existing.status,
       updatedDate: getLocalDateString(new Date(), data.settings.timeZone),
     };
 
     const updatedList = [...data.patients];
     updatedList[idx] = updated;
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', updatedList.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', updatedList.map(patientToRow));
     return { patient: updated };
   },
 
@@ -404,7 +416,7 @@ export const directWorkspaceApi = {
     const remainingPatients = data.patients.filter(
       (p) => p.patientId.trim().toUpperCase() !== targetId
     );
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', remainingPatients.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', remainingPatients.map(patientToRow));
 
     if (deleteAppointments && archivedAppts.length > 0) {
       const remainingAppts = data.appointments.filter(
@@ -538,6 +550,10 @@ export const directWorkspaceApi = {
       phone2: string;
       phone3: string;
       additionalPhones: string;
+      emailAddress?: string;
+      address?: string;
+      addedDate?: string;
+      updatedDate?: string;
       status: PatientStatus;
       action: 'import' | 'update';
     }>
@@ -592,8 +608,16 @@ export const directWorkspaceApi = {
             phone2: normalizePhoneText(rec.phone2),
             phone3: normalizePhoneText(rec.phone3),
             additionalPhones: normalizePhoneText(rec.additionalPhones),
+            emailAddress:
+              rec.emailAddress !== undefined
+                ? String(rec.emailAddress || '').trim()
+                : prev.emailAddress || '',
+            address:
+              rec.address !== undefined
+                ? String(rec.address || '').trim()
+                : prev.address || '',
             status,
-            updatedDate: today,
+            updatedDate: String(rec.updatedDate || '').trim() || today,
           };
           updatedCount += 1;
         } else {
@@ -609,9 +633,11 @@ export const directWorkspaceApi = {
           phone2: normalizePhoneText(rec.phone2),
           phone3: normalizePhoneText(rec.phone3),
           additionalPhones: normalizePhoneText(rec.additionalPhones),
+          emailAddress: String(rec.emailAddress || '').trim(),
+          address: String(rec.address || '').trim(),
           status,
-          addedDate: today,
-          updatedDate: today,
+          addedDate: String(rec.addedDate || '').trim() || today,
+          updatedDate: String(rec.updatedDate || '').trim() || today,
         };
         working.push(newPatient);
         toAppend.push(newPatient);
@@ -621,7 +647,7 @@ export const directWorkspaceApi = {
     }
 
     if (updatedCount > 0) {
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', working.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', working.map(patientToRow));
     } else if (toAppend.length > 0) {
       await appendRows(token, id, SHEET_TABS.PATIENTS, toAppend.map(patientToRow));
     }
@@ -1365,7 +1391,7 @@ export const directWorkspaceApi = {
       updatedPatients = data.patients.map((p) =>
         set.has(p.patientId.trim().toUpperCase()) ? { ...p, familyId: family.familyId } : p
       );
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', updatedPatients.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', updatedPatients.map(patientToRow));
     }
 
     return { family, patients: updatedPatients };
@@ -1442,7 +1468,7 @@ export const directWorkspaceApi = {
       updatedPatients = data.patients.map((p) =>
         (p.familyId || '').trim().toUpperCase() === targetId ? { ...p, familyId: undefined } : p
       );
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', updatedPatients.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', updatedPatients.map(patientToRow));
     }
 
     return { deletedFamilyId: target.familyId, trashItem, patients: updatedPatients };
@@ -1472,7 +1498,7 @@ export const directWorkspaceApi = {
     };
     const list = [...data.patients];
     list[idx] = updated;
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', list.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', list.map(patientToRow));
     return { patient: updated };
   },
 
@@ -1495,7 +1521,7 @@ export const directWorkspaceApi = {
     };
     const list = [...data.patients];
     list[idx] = updated;
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', list.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', list.map(patientToRow));
     return { patient: updated };
   },
 
@@ -1615,7 +1641,7 @@ export const directWorkspaceApi = {
         const nextPatients = data.patients.map((p) =>
           set.has(p.patientId.trim().toUpperCase()) && !p.familyId ? { ...p, familyId: family.familyId } : p
         );
-        await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', nextPatients.map(patientToRow));
+        await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', nextPatients.map(patientToRow));
       }
     }
 
@@ -1689,12 +1715,14 @@ export const directWorkspaceApi = {
           phone2: normalizePhoneText(r?.phone2),
           phone3: normalizePhoneText(r?.phone3),
           additionalPhones: normalizePhoneText(r?.additionalPhones),
+          emailAddress: String(r?.emailAddress || '').trim(),
+          address: String(r?.address || '').trim(),
           status: validatePatientStatus(r?.status || 'Active'),
           addedDate: String(r?.addedDate || '').trim() || getLocalDateString(new Date(), data.settings.timeZone),
           updatedDate: getLocalDateString(new Date(), data.settings.timeZone),
         };
       });
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'L', clean.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', clean.map(patientToRow));
       return { tabName, count: clean.length, patients: clean };
     }
 

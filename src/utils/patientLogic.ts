@@ -13,6 +13,27 @@ import type {
 export const PATIENT_CATEGORIES: PatientCategory[] = ['Ortho', 'General'];
 export const PATIENT_STATUSES: PatientStatus[] = ['Active', 'Inactive'];
 
+export const PATIENT_EXCEL_HEADERS = [
+  'Patient ID',
+  'Patient Name',
+  'Category',
+  'Status',
+  'Phone 1',
+  'Phone 2',
+  'Phone 3',
+  'Other Phone Number',
+  'Email Address',
+  'Added Date',
+  'Updated Date',
+  'Address',
+] as const;
+
+export const PATIENT_FULL_HEADERS = [
+  ...PATIENT_EXCEL_HEADERS,
+  'Old ID number',
+  'Family ID',
+] as const;
+
 export const IMPORT_FIELD_ALIASES: Record<ImportFieldKey, string[]> = {
   patientId: [
     'patient id',
@@ -58,6 +79,13 @@ export const IMPORT_FIELD_ALIASES: Record<ImportFieldKey, string[]> = {
     'dept',
     'department',
   ],
+  status: [
+    'status',
+    'patient status',
+    'state',
+    'active',
+    'active/inactive',
+  ],
   phone1: [
     'phone 1',
     'phone1',
@@ -90,24 +118,45 @@ export const IMPORT_FIELD_ALIASES: Record<ImportFieldKey, string[]> = {
     'alternate phone',
     'third phone',
     'mobile 3',
-    'other phone',
     'phone no 3',
     'contact 3',
   ],
   additionalPhones: [
+    'other phone number',
+    'other phone numbers',
+    'other phone',
     'additional phone numbers',
     'additional phones',
-    'other phone numbers',
     'extra phones',
     'more phones',
     'additional contact',
   ],
-  status: [
-    'status',
-    'patient status',
-    'state',
-    'active',
-    'active/inactive',
+  emailAddress: [
+    'email address',
+    'email',
+    'e mail',
+    'mail',
+    'patient email',
+  ],
+  addedDate: [
+    'added date',
+    'date added',
+    'created date',
+    'registration date',
+    'reg date',
+  ],
+  updatedDate: [
+    'updated date',
+    'last updated',
+    'modified date',
+    'update date',
+  ],
+  address: [
+    'address',
+    'home address',
+    'street address',
+    'location',
+    'city',
   ],
 };
 
@@ -125,11 +174,15 @@ export function autoMapImportHeaders(headers: string[]): ImportColumnMapping {
     fileNumber: '',
     patientName: '',
     category: '',
+    status: '',
     phone1: '',
     phone2: '',
     phone3: '',
     additionalPhones: '',
-    status: '',
+    emailAddress: '',
+    addedDate: '',
+    updatedDate: '',
+    address: '',
   };
   const used = new Set<string>();
   const normalizedPairs = headers.map((raw) => ({ raw, norm: normalizeHeader(raw) }));
@@ -191,6 +244,11 @@ export function isValidPhoneFormat(phone: string): boolean {
   if (!/^[+]?[0-9()\-\s.]+$/.test(phone)) return false;
   const digits = phone.replace(/\D/g, '');
   return digits.length >= 7 && digits.length <= 15;
+}
+
+export function isValidEmailFormat(email: string): boolean {
+  if (!email) return true; // email is optional
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
 export function normalizeCategory(
@@ -456,6 +514,10 @@ export function validateImportRows(params: {
     const additionalPhones = mapping.additionalPhones
       ? normalizePhoneText(r.raw[mapping.additionalPhones])
       : '';
+    const emailAddress = mapping.emailAddress ? (r.raw[mapping.emailAddress] || '').trim() : '';
+    const address = mapping.address ? (r.raw[mapping.address] || '').trim() : '';
+    const addedDate = mapping.addedDate ? (r.raw[mapping.addedDate] || '').trim() : '';
+    const updatedDate = mapping.updatedDate ? (r.raw[mapping.updatedDate] || '').trim() : '';
     const rawStatus = mapping.status ? (r.raw[mapping.status] || '').trim() : '';
 
     // Name check
@@ -514,6 +576,9 @@ export function validateImportRows(params: {
     if (phone3 && !isValidPhoneFormat(phone3)) {
       errors.push(`Invalid Phone 3 format: "${phone3}"`);
     }
+    if (emailAddress && !isValidEmailFormat(emailAddress)) {
+      warnings.push(`Check Email Address format: "${emailAddress}"`);
+    }
 
     // Possible duplicate match by phone + name (informational only — never auto-merges!)
     let possibleDuplicateNamePhone: string | null = null;
@@ -553,6 +618,10 @@ export function validateImportRows(params: {
       phone2,
       phone3,
       additionalPhones,
+      emailAddress,
+      address,
+      addedDate,
+      updatedDate,
       rawStatus,
       status: statusInfo.status,
       errors,
@@ -643,6 +712,8 @@ export function matchesPatientSearch(
   if (patient.patientId.toLowerCase().includes(q)) return true;
   if (patient.fileNumber && patient.fileNumber.toLowerCase().includes(q)) return true;
   if (patient.patientName.toLowerCase().includes(q)) return true;
+  if (patient.emailAddress && patient.emailAddress.toLowerCase().includes(q)) return true;
+  if (patient.address && patient.address.toLowerCase().includes(q)) return true;
   if (familyName && familyName.toLowerCase().includes(q)) return true;
   const qDigits = q.replace(/\D/g, '');
   const phones = getAllPatientPhones(patient);
@@ -668,11 +739,15 @@ export function buildErrorReportCsv(rows: ValidatedImportRow[]): string {
     'Patient ID',
     'Patient Name',
     'Category',
+    'Status',
     'Phone 1',
     'Phone 2',
     'Phone 3',
-    'Additional Phones',
-    'Status',
+    'Other Phone Number',
+    'Email Address',
+    'Added Date',
+    'Updated Date',
+    'Address',
     'Issue',
   ];
   const lines = [headers.map(escapeCsvCell).join(',')];
@@ -687,11 +762,15 @@ export function buildErrorReportCsv(rows: ValidatedImportRow[]): string {
         r.originalPatientId || r.resolvedPatientId,
         r.patientName,
         r.rawCategory,
+        r.rawStatus || r.status,
         r.phone1,
         r.phone2,
         r.phone3,
         r.additionalPhones,
-        r.rawStatus || r.status,
+        r.emailAddress,
+        r.addedDate,
+        r.updatedDate,
+        r.address,
         issue,
       ]
         .map(escapeCsvCell)
@@ -701,46 +780,66 @@ export function buildErrorReportCsv(rows: ValidatedImportRow[]): string {
   return lines.join('\r\n');
 }
 
+export function buildPatientsExportMatrix(
+  patients: Patient[],
+  familiesById?: Map<string, string>,
+  includeMetadataCols = true
+): string[][] {
+  const headers: string[] = includeMetadataCols
+    ? [...PATIENT_FULL_HEADERS, 'Family Name']
+    : [...PATIENT_EXCEL_HEADERS];
+  const rows: string[][] = [headers];
+  for (const p of patients) {
+    const base = [
+      p.patientId,
+      p.patientName,
+      p.category,
+      p.status,
+      p.phone1,
+      p.phone2,
+      p.phone3,
+      p.additionalPhones,
+      p.emailAddress || '',
+      p.addedDate,
+      p.updatedDate,
+      p.address || '',
+    ];
+    if (includeMetadataCols) {
+      base.push(
+        p.fileNumber || '',
+        p.familyId || '',
+        p.familyId && familiesById ? familiesById.get(p.familyId.trim().toUpperCase()) || '' : ''
+      );
+    }
+    rows.push(base);
+  }
+  return rows;
+}
+
+export function buildPatientsTemplateMatrix(todayStr: string): string[][] {
+  return [
+    [...PATIENT_EXCEL_HEADERS],
+    [
+      'PAT-0001',
+      'Sample Patient Name',
+      'General',
+      'Active',
+      '03001234567',
+      '03011234567',
+      '',
+      '',
+      'patient@example.com',
+      todayStr,
+      todayStr,
+      'Street 1, Model Town, Lahore',
+    ],
+  ];
+}
+
 export function buildPatientsBackupCsv(
   patients: Patient[],
   familiesById?: Map<string, string>
 ): string {
-  const headers = [
-    'Patient ID',
-    'Patient Name',
-    'Category',
-    'Phone 1',
-    'Phone 2',
-    'Phone 3',
-    'Additional Phone Numbers',
-    'Status',
-    'Added Date',
-    'Updated Date',
-    'Old ID number',
-    'Family ID',
-    'Family Name',
-  ];
-  const lines = [headers.map(escapeCsvCell).join(',')];
-  for (const p of patients) {
-    lines.push(
-      [
-        p.patientId,
-        p.patientName,
-        p.category,
-        p.phone1,
-        p.phone2,
-        p.phone3,
-        p.additionalPhones,
-        p.status,
-        p.addedDate,
-        p.updatedDate,
-        p.fileNumber || '',
-        p.familyId || '',
-        p.familyId && familiesById ? familiesById.get(p.familyId) || '' : '',
-      ]
-        .map(escapeCsvCell)
-        .join(',')
-    );
-  }
-  return lines.join('\r\n');
+  const matrix = buildPatientsExportMatrix(patients, familiesById, true);
+  return matrix.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
 }

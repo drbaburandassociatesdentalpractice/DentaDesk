@@ -27,6 +27,8 @@ interface PatientFormModalProps {
     phone2: string;
     phone3: string;
     additionalPhones: string;
+    emailAddress: string;
+    address: string;
     status: PatientStatus;
   }) => Promise<void>;
 }
@@ -51,6 +53,8 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
   const [phone2, setPhone2] = useState('');
   const [phone3, setPhone3] = useState('');
   const [additionalPhones, setAdditionalPhones] = useState('');
+  const [emailAddress, setEmailAddress] = useState('');
+  const [address, setAddress] = useState('');
   const [status, setStatus] = useState<PatientStatus>('Active');
   const [error, setError] = useState<string | null>(null);
 
@@ -67,6 +71,8 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
       setPhone2(editingPatient.phone2);
       setPhone3(editingPatient.phone3);
       setAdditionalPhones(editingPatient.additionalPhones);
+      setEmailAddress(editingPatient.emailAddress || '');
+      setAddress(editingPatient.address || '');
       setStatus(editingPatient.status);
     } else {
       setPatientId(suggestedId);
@@ -78,6 +84,8 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
       setPhone2('');
       setPhone3('');
       setAdditionalPhones('');
+      setEmailAddress('');
+      setAddress('');
       setStatus('Active');
     }
   }, [open, editingPatient, suggestedId]);
@@ -157,6 +165,8 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
         phone2: phone2.trim(),
         phone3: phone3.trim(),
         additionalPhones: additionalPhones.trim(),
+        emailAddress: emailAddress.trim(),
+        address: address.trim(),
         status,
       });
     } catch (err) {
@@ -399,17 +409,45 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
 
             <div>
               <label htmlFor="pf-extra-phones" className="block text-sm font-medium text-slate-700">
-                Additional Phone Numbers
+                Other Phone Number
               </label>
               <input
                 id="pf-extra-phones"
                 type="text"
                 value={additionalPhones}
                 onChange={(e) => setAdditionalPhones(e.target.value)}
-                placeholder="Comma-separated"
+                placeholder="Optional"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900"
               />
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="pf-email" className="block text-sm font-medium text-slate-700">
+              Email Address <span className="text-slate-400 font-normal">(Optional)</span>
+            </label>
+            <input
+              id="pf-email"
+              type="email"
+              value={emailAddress}
+              onChange={(e) => setEmailAddress(e.target.value)}
+              placeholder="patient@example.com"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="pf-address" className="block text-sm font-medium text-slate-700">
+              Address <span className="text-slate-400 font-normal">(Optional)</span>
+            </label>
+            <textarea
+              id="pf-address"
+              rows={2}
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder="Street, area, city"
+              className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
           </div>
 
           <div className="flex items-center justify-end gap-3 border-t border-slate-100 pt-4">

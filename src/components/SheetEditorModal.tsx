@@ -140,6 +140,8 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
           phone2: '',
           phone3: '',
           additionalPhones: '',
+          emailAddress: '',
+          address: '',
           status: 'Active',
           addedDate: today,
           updatedDate: today,
@@ -346,22 +348,34 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
         {/* Spreadsheet Grid */}
         <div className="flex-1 overflow-auto bg-white">
           {activeTab === 'PATIENTS' && (
-            <table className="w-full min-w-[1060px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[1680px] border-collapse text-left text-xs">
               <thead className="sticky top-0 z-10 bg-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
                 <tr>
                   <th className="border-b border-r border-slate-200 px-2.5 py-2 w-10">#</th>
                   <th className="border-b border-r border-slate-200 px-2.5 py-2 w-28">Patient ID</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 min-w-[165px]">
+                    Patient Name
+                  </th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-24">Category</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-24">Status</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-28">Phone 1</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-28">Phone 2</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-28">Phone 3</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-32">
+                    Other Phone Number
+                  </th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 min-w-[170px]">
+                    Email Address
+                  </th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-28">Added Date</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-28">Updated Date</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 min-w-[180px]">
+                    Address
+                  </th>
                   <th className="border-b border-r border-slate-200 px-2.5 py-2 w-28">
                     Old ID number
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 min-w-[170px]">
-                    Patient Name
-                  </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-28">Category</th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-32">Phone 1</th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-32">Phone 2</th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-36">Family ID</th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-24">Status</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-32">Family ID</th>
                   {canEditCurrentTab && (
                     <th className="border-b border-slate-200 px-2 py-2 w-12 text-center">Del</th>
                   )}
@@ -379,15 +393,6 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
                         value={row.patientId}
                         onChange={(e) => updatePatientCell(idx, 'patientId', e.target.value)}
                         className="w-full bg-transparent px-2.5 py-2 font-mono text-xs text-slate-900 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
-                      />
-                    </td>
-                    <td className="border-b border-r border-slate-100 p-0">
-                      <input
-                        disabled={!canEditCurrentTab}
-                        value={row.fileNumber || ''}
-                        onChange={(e) => updatePatientCell(idx, 'fileNumber', e.target.value)}
-                        placeholder="—"
-                        className="w-full bg-transparent px-2.5 py-2 font-mono text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
                       />
                     </td>
                     <td className="border-b border-r border-slate-100 p-0">
@@ -412,6 +417,19 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
                       </select>
                     </td>
                     <td className="border-b border-r border-slate-100 p-0">
+                      <select
+                        disabled={!canEditCurrentTab}
+                        value={row.status}
+                        onChange={(e) =>
+                          updatePatientCell(idx, 'status', e.target.value as PatientStatus)
+                        }
+                        className="w-full bg-transparent px-2 py-2 text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
+                      >
+                        <option value="Active">Active</option>
+                        <option value="Inactive">Inactive</option>
+                      </select>
+                    </td>
+                    <td className="border-b border-r border-slate-100 p-0">
                       <input
                         disabled={!canEditCurrentTab}
                         value={row.phone1}
@@ -428,6 +446,67 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
                       />
                     </td>
                     <td className="border-b border-r border-slate-100 p-0">
+                      <input
+                        disabled={!canEditCurrentTab}
+                        value={row.phone3}
+                        onChange={(e) => updatePatientCell(idx, 'phone3', e.target.value)}
+                        className="w-full bg-transparent px-2.5 py-2 font-mono text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
+                      />
+                    </td>
+                    <td className="border-b border-r border-slate-100 p-0">
+                      <input
+                        disabled={!canEditCurrentTab}
+                        value={row.additionalPhones}
+                        onChange={(e) => updatePatientCell(idx, 'additionalPhones', e.target.value)}
+                        placeholder="—"
+                        className="w-full bg-transparent px-2.5 py-2 font-mono text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
+                      />
+                    </td>
+                    <td className="border-b border-r border-slate-100 p-0">
+                      <input
+                        disabled={!canEditCurrentTab}
+                        type="email"
+                        value={row.emailAddress || ''}
+                        onChange={(e) => updatePatientCell(idx, 'emailAddress', e.target.value)}
+                        placeholder="—"
+                        className="w-full bg-transparent px-2.5 py-2 text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
+                      />
+                    </td>
+                    <td className="border-b border-r border-slate-100 p-0">
+                      <input
+                        disabled={!canEditCurrentTab}
+                        value={row.addedDate}
+                        onChange={(e) => updatePatientCell(idx, 'addedDate', e.target.value)}
+                        className="w-full bg-transparent px-2.5 py-2 font-mono text-xs text-slate-600 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
+                      />
+                    </td>
+                    <td className="border-b border-r border-slate-100 p-0">
+                      <input
+                        disabled={!canEditCurrentTab}
+                        value={row.updatedDate}
+                        onChange={(e) => updatePatientCell(idx, 'updatedDate', e.target.value)}
+                        className="w-full bg-transparent px-2.5 py-2 font-mono text-xs text-slate-600 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
+                      />
+                    </td>
+                    <td className="border-b border-r border-slate-100 p-0">
+                      <input
+                        disabled={!canEditCurrentTab}
+                        value={row.address || ''}
+                        onChange={(e) => updatePatientCell(idx, 'address', e.target.value)}
+                        placeholder="—"
+                        className="w-full bg-transparent px-2.5 py-2 text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
+                      />
+                    </td>
+                    <td className="border-b border-r border-slate-100 p-0">
+                      <input
+                        disabled={!canEditCurrentTab}
+                        value={row.fileNumber || ''}
+                        onChange={(e) => updatePatientCell(idx, 'fileNumber', e.target.value)}
+                        placeholder="—"
+                        className="w-full bg-transparent px-2.5 py-2 font-mono text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
+                      />
+                    </td>
+                    <td className="border-b border-r border-slate-100 p-0">
                       <select
                         disabled={!canEditCurrentTab}
                         value={row.familyId || ''}
@@ -440,19 +519,6 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
                             {f.familyName} ({f.familyId})
                           </option>
                         ))}
-                      </select>
-                    </td>
-                    <td className="border-b border-r border-slate-100 p-0">
-                      <select
-                        disabled={!canEditCurrentTab}
-                        value={row.status}
-                        onChange={(e) =>
-                          updatePatientCell(idx, 'status', e.target.value as PatientStatus)
-                        }
-                        className="w-full bg-transparent px-2 py-2 text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
-                      >
-                        <option value="Active">Active</option>
-                        <option value="Inactive">Inactive</option>
                       </select>
                     </td>
                     {canEditCurrentTab && (

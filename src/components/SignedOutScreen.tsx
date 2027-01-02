@@ -1,17 +1,23 @@
 import React from 'react';
 import { CalendarDays, CheckCircle2, FileSpreadsheet, ShieldCheck } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ThemeToggle } from './ThemeToggle';
+import type { AppTheme } from '../hooks/useTheme';
 
 interface SignedOutScreenProps {
   onSignIn: () => void;
   isSigningIn: boolean;
   notice: string | null;
+  theme?: AppTheme;
+  onToggleTheme?: () => void;
 }
 
 export const SignedOutScreen: React.FC<SignedOutScreenProps> = ({
   onSignIn,
   isSigningIn,
   notice,
+  theme = 'light',
+  onToggleTheme,
 }) => {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -27,7 +33,8 @@ export const SignedOutScreen: React.FC<SignedOutScreenProps> = ({
               DentaDesk
             </span>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {onToggleTheme && <ThemeToggle theme={theme} onToggle={onToggleTheme} />}
             <PWAInstallButton compact />
           </div>
         </div>

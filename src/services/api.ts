@@ -184,6 +184,8 @@ export const clinicApi = {
       phone2: string;
       phone3: string;
       additionalPhones: string;
+      emailAddress?: string;
+      address?: string;
       status: PatientStatus;
     }
   ) {
@@ -259,6 +261,10 @@ export const clinicApi = {
       phone2: string;
       phone3: string;
       additionalPhones: string;
+      emailAddress?: string;
+      address?: string;
+      addedDate?: string;
+      updatedDate?: string;
       status: PatientStatus;
       action: 'import' | 'update';
     }>

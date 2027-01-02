@@ -42,11 +42,13 @@ import {
 } from './services/auth';
 import { ApiError, clinicApi, type CalendarOption } from './services/api';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useTheme } from './hooks/useTheme';
 import { generateNextPatientId } from './utils/patientLogic';
 import { getLocalDateString } from './utils/appointmentLogic';
 import { SignedOutScreen } from './components/SignedOutScreen';
 import { SessionReconnectScreen } from './components/SessionReconnectScreen';
 import { SpreadsheetSetupScreen } from './components/SpreadsheetSetupScreen';
+import { ThemeToggle } from './components/ThemeToggle';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { LiveAlertPopup } from './components/LiveAlertPopup';
 import { PatientFormModal } from './components/PatientFormModal';
@@ -97,6 +99,7 @@ interface ConfirmState {
 
 export default function App() {
   const isOnline = useOnlineStatus();
+  const { theme, toggleTheme } = useTheme();
 
   // Auth state
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
@@ -527,6 +530,8 @@ export default function App() {
     phone2: string;
     phone3: string;
     additionalPhones: string;
+    emailAddress?: string;
+    address?: string;
     status: PatientStatus;
   }) => {
     if (!spreadsheetId) return;
@@ -1299,6 +1304,8 @@ export default function App() {
         onSignIn={handleSignIn}
         isSigningIn={isSigningIn}
         notice={authNotice}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       />
     );
   }
@@ -1312,6 +1319,8 @@ export default function App() {
         photoURL={user.photoURL}
         isReconnecting={isSigningIn}
         notice={authNotice}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onReconnect={() => void handleReconnect()}
         onSwitchAccount={() => void handleSignIn()}
         onLogout={() => void handleLogout()}
@@ -1570,7 +1579,8 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <button
               type="button"
               disabled={loadingData || !isOnline}

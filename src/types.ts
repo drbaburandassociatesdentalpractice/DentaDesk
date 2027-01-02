@@ -21,7 +21,9 @@ export interface Patient {
   phone1: string;
   phone2: string;
   phone3: string;
-  additionalPhones: string;
+  additionalPhones: string; // Stored under "Other Phone Number" sheet column
+  emailAddress?: string;
+  address?: string;
   status: PatientStatus;
   addedDate: string;
   updatedDate: string;
@@ -179,11 +181,15 @@ export type ImportFieldKey =
   | 'fileNumber'
   | 'patientName'
   | 'category'
+  | 'status'
   | 'phone1'
   | 'phone2'
   | 'phone3'
   | 'additionalPhones'
-  | 'status';
+  | 'emailAddress'
+  | 'addedDate'
+  | 'updatedDate'
+  | 'address';
 
 export type ImportColumnMapping = Record<ImportFieldKey, string>;
 
@@ -205,6 +211,10 @@ export interface ValidatedImportRow {
   phone2: string;
   phone3: string;
   additionalPhones: string;
+  emailAddress: string;
+  address: string;
+  addedDate: string;
+  updatedDate: string;
   rawStatus: string;
   status: PatientStatus;
   errors: string[];
