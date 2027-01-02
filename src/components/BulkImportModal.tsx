@@ -20,11 +20,13 @@ import {
   autoMapImportHeaders,
   buildErrorReportCsv,
   buildPatientsTemplateMatrix,
+  findMissingPatientIds,
   getUnmappedCategories,
   parseCsvText,
   summarizeImport,
   validateImportRows,
 } from '../utils/patientLogic';
+import { getCategoryColor } from '../utils/colorUtils';
 import { clinicApi, type DriveSpreadsheetItem } from '../services/api';
 
 interface BulkImportModalProps {
@@ -38,7 +40,7 @@ interface BulkImportModalProps {
 const MAPPING_FIELDS: Array<{ key: ImportFieldKey; label: string; required?: boolean }> = [
   { key: 'patientId', label: 'Patient ID' },
   { key: 'patientName', label: 'Patient Name', required: true },
-  { key: 'category', label: 'Category (Ortho / General)', required: true },
+  { key: 'category', label: 'Category (Ortho / General / Aligner)', required: true },
   { key: 'status', label: 'Status (Active / Inactive)' },
   { key: 'phone1', label: 'Phone 1' },
   { key: 'phone2', label: 'Phone 2' },
@@ -48,7 +50,6 @@ const MAPPING_FIELDS: Array<{ key: ImportFieldKey; label: string; required?: boo
   { key: 'addedDate', label: 'Added Date' },
   { key: 'updatedDate', label: 'Updated Date' },
   { key: 'address', label: 'Address' },
-  { key: 'fileNumber', label: 'Old ID number (Optional)' },
 ];
 
 export const BulkImportModal: React.FC<BulkImportModalProps> = ({
@@ -66,7 +67,6 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
   const [rawRows, setRawRows] = useState<RawImportRow[]>([]);
   const [mapping, setMapping] = useState<ImportColumnMapping>({
     patientId: '',
-    fileNumber: '',
     patientName: '',
     category: '',
     status: '',
@@ -255,6 +255,16 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
 
   const summary = useMemo(() => summarizeImport(validatedRows), [validatedRows]);
 
+  const missingIdSummary = useMemo(() => {
+    if (step < 2) return null;
+    const allIds = [
+      ...existingPatients.map((p) => p.patientId),
+      ...validatedRows.map((r) => r.resolvedPatientId).filter(Boolean),
+    ];
+    const result = findMissingPatientIds(allIds, { maxListedIds: 40, maxListedRanges: 20 });
+    return result.totalMissing > 0 ? result : null;
+  }, [step, existingPatients, validatedRows]);
+
   const downloadErrorReport = () => {
     const csv = buildErrorReportCsv(validatedRows);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -304,7 +314,6 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
       .filter((r) => r.errors.length === 0 && r.category !== null && (r.action === 'import' || r.action === 'update'))
       .map((r) => ({
         patientId: r.resolvedPatientId,
-        fileNumber: r.fileNumber || undefined,
         patientName: r.patientName,
         category: r.category as PatientCategory,
         phone1: r.phone1,
@@ -566,8 +575,9 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
               <div className="border-t border-slate-100 pt-4 text-xs text-slate-600">
                 <p className="font-semibold text-slate-800">Exact Excel / Sheet column order</p>
                 <p className="mt-1">
-                  Patient ID, Patient Name, Category, Status, Phone 1, Phone 2, Phone 3, Other Phone
-                  Number, Email Address, Added Date, Updated Date, and Address (optional: Old ID number).
+                  Patient ID, Patient Name, Category (Ortho, General, or Aligner), Status, Phone 1,
+                  Phone 2, Phone 3, Other Phone Number, Email Address, Added Date, Updated Date, and
+                  Address.
                 </p>
               </div>
             </div>
@@ -626,7 +636,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                     <div className="w-full">
                       <h4 className="text-sm font-semibold text-amber-900">
-                        Map unrecognized categories (strictly Ortho or General)
+                        Map unrecognized categories (Ortho, General, or Aligner)
                       </h4>
                       <p className="mt-0.5 text-xs text-amber-800">
                         Select how each value should map. Unmapped rows will be flagged during validation.
@@ -654,10 +664,37 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                               <option value="">Select...</option>
                               <option value="Ortho">Ortho</option>
                               <option value="General">General</option>
+                              <option value="Aligner">Aligner</option>
                             </select>
                           </div>
                         ))}
                       </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {missingIdSummary && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <div className="min-w-0">
+                      <p className="font-semibold">
+                        {missingIdSummary.totalMissing} missing ID number
+                        {missingIdSummary.totalMissing === 1 ? '' : 's'} detected in sequence
+                      </p>
+                      <p className="mt-0.5 text-amber-800">
+                        Not available / missed:{' '}
+                        <span className="font-mono font-semibold">
+                          {missingIdSummary.missingRanges.slice(0, 12).join(', ')}
+                          {missingIdSummary.missingRanges.length > 12 ? ', ...' : ''}
+                        </span>
+                        . These numbers will stay missed — new patients will continue from{' '}
+                        <span className="font-mono font-semibold">
+                          {missingIdSummary.maxNumber + 1}
+                        </span>
+                        .
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -693,7 +730,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                           <td className="px-3 py-2 font-medium text-slate-900 whitespace-nowrap">{r.patientName || '—'}</td>
                           <td className="px-3 py-2 whitespace-nowrap">
                             {r.category ? (
-                              <span className={r.category === 'Ortho' ? 'text-[#173782] font-medium' : 'text-slate-700'}>
+                              <span className={`${getCategoryColor(r.category).textClass} font-medium`}>
                                 {r.category}
                               </span>
                             ) : (
@@ -801,6 +838,20 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
               {duplicateResolution === 'update' && summary.duplicates > 0 && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
                   Existing patients matching imported Patient IDs ({summary.toUpdate}) will be updated in Google Sheets when you confirm below.
+                </div>
+              )}
+
+              {missingIdSummary && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                  <strong className="font-semibold">
+                    {missingIdSummary.totalMissing} missing ID number
+                    {missingIdSummary.totalMissing === 1 ? '' : 's'} not available:
+                  </strong>{' '}
+                  <span className="font-mono font-semibold">
+                    {missingIdSummary.missingRanges.slice(0, 12).join(', ')}
+                    {missingIdSummary.missingRanges.length > 12 ? ', ...' : ''}
+                  </span>{' '}
+                  (kept missed — auto-generated IDs will not reuse these numbers).
                 </div>
               )}
 

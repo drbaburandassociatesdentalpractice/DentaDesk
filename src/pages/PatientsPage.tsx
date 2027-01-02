@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
+  AlertTriangle,
   ArrowUpDown,
+  ChevronDown,
+  ChevronUp,
   Download,
   Edit2,
   FileSpreadsheet,
@@ -25,6 +28,8 @@ import type {
 import {
   buildPatientsBackupCsv,
   buildPatientsExportMatrix,
+  comparePatientIds,
+  findMissingPatientIds,
   matchesPatientSearch,
 } from '../utils/patientLogic';
 import {
@@ -88,7 +93,8 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
   const [inactivityFilter, setInactivityFilter] =
     useState<VisitInactivityFilter>(initialInactivity);
   const [sortKey, setSortKey] = useState<SortKey>('patientId');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [showMissingIdsList, setShowMissingIdsList] = useState(false);
   const [page, setPage] = useState(1);
   const pageSize = 50;
 
@@ -129,9 +135,21 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
   }, [patients]);
 
   const categoryCounts = useMemo(() => {
-    const ortho = patients.filter((p) => p.category === 'Ortho').length;
-    return { ortho, general: patients.length - ortho };
+    let ortho = 0;
+    let general = 0;
+    let aligner = 0;
+    for (const p of patients) {
+      if (p.category === 'Ortho') ortho += 1;
+      else if (p.category === 'Aligner') aligner += 1;
+      else general += 1;
+    }
+    return { ortho, general, aligner };
   }, [patients]);
+
+  const missingIds = useMemo(
+    () => findMissingPatientIds(patients.map((p) => p.patientId)),
+    [patients]
+  );
 
   const filtered = useMemo(() => {
     const list = patients.filter((p) => {
@@ -146,6 +164,10 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
       return true;
     });
     list.sort((a, b) => {
+      if (sortKey === 'patientId') {
+        const cmp = comparePatientIds(a.patientId, b.patientId);
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
       if (sortKey === 'lastVisit') {
         const da = lastVisitInfo.get(a.patientId)?.daysAgo ?? Number.MAX_SAFE_INTEGER;
         const db = lastVisitInfo.get(b.patientId)?.daysAgo ?? Number.MAX_SAFE_INTEGER;
@@ -168,8 +190,9 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
     if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
     else {
       setSortKey(key);
-      setSortDir('asc');
+      setSortDir(key === 'patientId' ? 'desc' : 'asc');
     }
+    setPage(1);
   };
 
   const handleExportCsv = () => {
@@ -217,7 +240,6 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
       { wch: 13 },
       { wch: 13 },
       { wch: 30 },
-      { wch: 15 },
       { wch: 12 },
       { wch: 18 },
     ];
@@ -234,6 +256,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
 
   const orthoTheme = getCategoryColor('Ortho');
   const generalTheme = getCategoryColor('General');
+  const alignerTheme = getCategoryColor('Aligner');
 
   return (
     <div className="space-y-5">
@@ -344,6 +367,21 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
           <span className={`h-2.5 w-2.5 rounded-full ${generalTheme.dotClass}`} />
           General ({categoryCounts.general})
         </button>
+        <button
+          type="button"
+          onClick={() => {
+            setCategoryFilter('Aligner');
+            setPage(1);
+          }}
+          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+            categoryFilter === 'Aligner'
+              ? `${alignerTheme.borderClass} ${alignerTheme.softBgClass} ${alignerTheme.textClass}`
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <span className={`h-2.5 w-2.5 rounded-full ${alignerTheme.dotClass}`} />
+          Aligner ({categoryCounts.aligner})
+        </button>
         {hasActiveFilters && (
           <button
             type="button"
@@ -372,7 +410,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search by ID, Old ID, name, phone, email, address, or family..."
+            placeholder="Search by ID, name, phone, email, address, or family..."
             aria-label="Search patients"
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900"
           />
@@ -390,6 +428,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
           <option value="All">All Categories</option>
           <option value="Ortho">Ortho</option>
           <option value="General">General</option>
+          <option value="Aligner">Aligner</option>
         </select>
 
         <select
@@ -427,7 +466,108 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
           <option value="quarter">Not visited &gt; Quarterly (90d)</option>
           <option value="year">Not visited &gt; 1 Year (365d)</option>
         </select>
+
+        <select
+          aria-label="Sort patients"
+          value={`${sortKey}:${sortDir}`}
+          onChange={(e) => {
+            const [nextKey, nextDir] = e.target.value.split(':') as [SortKey, 'asc' | 'desc'];
+            setSortKey(nextKey);
+            setSortDir(nextDir);
+            setPage(1);
+          }}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800"
+        >
+          <option value="patientId:desc">Sort: ID (Newest / High → Low)</option>
+          <option value="patientId:asc">Sort: ID (Oldest / Low → High)</option>
+          <option value="patientName:asc">Sort: Name (A → Z)</option>
+          <option value="patientName:desc">Sort: Name (Z → A)</option>
+          <option value="category:asc">Sort: Category (A → Z)</option>
+          <option value="status:asc">Sort: Status (A → Z)</option>
+          <option value="lastVisit:asc">Sort: Last Visit (Most Recent)</option>
+          <option value="lastVisit:desc">Sort: Last Visit (Oldest / Never)</option>
+        </select>
       </div>
+
+      {/* Missing / Unavailable Patient IDs stats banner */}
+      {missingIds.totalMissing > 0 && (
+        <section
+          aria-label="Missing Patient IDs"
+          className="rounded-xl border border-amber-200 bg-amber-50/40 px-4 py-3.5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0 flex-1">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-200 bg-amber-100 text-amber-800">
+                <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <h2 className="text-sm font-semibold text-amber-900">
+                    Missing IDs / Not Available
+                  </h2>
+                  <span className="font-mono text-xs font-bold tabular-nums text-amber-800">
+                    {missingIds.totalMissing} missing number
+                    {missingIds.totalMissing === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-amber-800">
+                  No patient ID was created for these numbers. They stay missed automatically and new
+                  IDs continue after{' '}
+                  <span className="font-mono font-semibold tabular-nums">
+                    {missingIds.prefix}
+                    {missingIds.padWidth > 0
+                      ? String(missingIds.maxNumber).padStart(missingIds.padWidth, '0')
+                      : missingIds.maxNumber}
+                  </span>
+                  .
+                </p>
+
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {(showMissingIdsList
+                    ? missingIds.missingIds
+                    : missingIds.missingRanges.slice(0, 16)
+                  ).map((label) => (
+                    <span
+                      key={label}
+                      className="rounded border border-amber-200 bg-white px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-amber-900"
+                    >
+                      {label}
+                    </span>
+                  ))}
+                  {!showMissingIdsList && missingIds.missingRanges.length > 16 && (
+                    <span className="px-1 py-0.5 text-[11px] font-medium text-amber-800">
+                      +{missingIds.missingRanges.length - 16} more range(s)
+                    </span>
+                  )}
+                  {showMissingIdsList && missingIds.totalMissing > missingIds.missingIds.length && (
+                    <span className="px-1 py-0.5 text-[11px] font-medium text-amber-800">
+                      +{missingIds.totalMissing - missingIds.missingIds.length} more
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowMissingIdsList((v) => !v)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-50 cursor-pointer"
+            >
+              {showMissingIdsList ? (
+                <>
+                  Show ranges
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </>
+              ) : (
+                <>
+                  Show all IDs
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </>
+              )}
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Directory Table */}
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -534,9 +674,6 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
                         style={{ borderLeftColor: catTheme.hex }}
                       >
                         <div>{p.patientId}</div>
-                        {p.fileNumber && (
-                          <div className="text-[11px] text-slate-400">Old ID #{p.fileNumber}</div>
-                        )}
                       </td>
                       <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
                         <button

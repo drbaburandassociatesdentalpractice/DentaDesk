@@ -176,7 +176,6 @@ export const clinicApi = {
     spreadsheetId: string,
     payload: {
       patientId?: string;
-      fileNumber?: string;
       familyId?: string;
       patientName: string;
       category: PatientCategory;
@@ -254,7 +253,6 @@ export const clinicApi = {
     spreadsheetId: string,
     records: Array<{
       patientId: string;
-      fileNumber?: string;
       patientName: string;
       category: PatientCategory;
       phone1: string;

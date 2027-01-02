@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Users, X } from 'lucide-react';
 import type { Family, Patient, PatientCategory, PatientStatus, TrashRecord } from '../types';
 import {
-  findDuplicateOldIdNumber,
   findDuplicatePatientId,
   PATIENT_CATEGORIES,
   PATIENT_STATUSES,
@@ -19,7 +18,6 @@ interface PatientFormModalProps {
   onClose: () => void;
   onSubmit: (payload: {
     patientId?: string;
-    fileNumber?: string;
     familyId?: string;
     patientName: string;
     category: PatientCategory;
@@ -45,7 +43,6 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
   onSubmit,
 }) => {
   const [patientId, setPatientId] = useState('');
-  const [fileNumber, setFileNumber] = useState('');
   const [familyId, setFamilyId] = useState('');
   const [patientName, setPatientName] = useState('');
   const [category, setCategory] = useState<PatientCategory>('General');
@@ -63,7 +60,6 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
     setError(null);
     if (editingPatient) {
       setPatientId(editingPatient.patientId);
-      setFileNumber(editingPatient.fileNumber || '');
       setFamilyId(editingPatient.familyId || '');
       setPatientName(editingPatient.patientName);
       setCategory(editingPatient.category);
@@ -76,7 +72,6 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
       setStatus(editingPatient.status);
     } else {
       setPatientId(suggestedId);
-      setFileNumber('');
       setFamilyId('');
       setPatientName('');
       setCategory('General');
@@ -105,35 +100,26 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
     return findDuplicatePatientId(existingPatients, patientId);
   }, [editingPatient, existingPatients, patientId]);
 
-  const duplicateOldIdMatch = useMemo(() => {
-    return findDuplicateOldIdNumber(
-      existingPatients,
-      fileNumber,
-      editingPatient?.patientId
-    );
-  }, [existingPatients, fileNumber, editingPatient?.patientId]);
-
-  const trashOldIdMatch = useMemo(() => {
-    const target = fileNumber.trim().toUpperCase();
-    if (!target || duplicateOldIdMatch) return null;
+  const trashPatientIdMatch = useMemo(() => {
+    const target = patientId.trim().toUpperCase();
+    if (editingPatient || !target || duplicatePatientIdMatch) return null;
     for (const item of trash) {
       if (item.itemType !== 'patient') continue;
-      try {
-        const parsed = JSON.parse(item.payloadJson || '{}');
-        const oldId = (parsed?.patient?.fileNumber || '').trim().toUpperCase();
-        if (oldId && oldId === target) {
-          return parsed.patient as Patient;
+      if (item.originalId.trim().toUpperCase() === target) {
+        try {
+          const parsed = JSON.parse(item.payloadJson || '{}');
+          return (parsed?.patient as Patient) || null;
+        } catch {
+          return null;
         }
-      } catch {
-        // ignore invalid json
       }
     }
     return null;
-  }, [fileNumber, trash, duplicateOldIdMatch]);
+  }, [editingPatient, patientId, trash, duplicatePatientIdMatch]);
 
   if (!open) return null;
 
-  const hasDuplicateError = Boolean(duplicatePatientIdMatch || duplicateOldIdMatch);
+  const hasDuplicateError = Boolean(duplicatePatientIdMatch);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,16 +134,9 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
       );
       return;
     }
-    if (duplicateOldIdMatch) {
-      setError(
-        `This ID already available (${duplicateOldIdMatch.patientName} — ${duplicateOldIdMatch.patientId}).`
-      );
-      return;
-    }
     try {
       await onSubmit({
         patientId: editingPatient ? undefined : patientId.trim() || undefined,
-        fileNumber: fileNumber.trim(),
         familyId: familyId.trim(),
         patientName: patientName.trim(),
         category,
@@ -218,68 +197,34 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
                 value={patientId}
                 onChange={(e) => setPatientId(e.target.value)}
                 disabled={Boolean(editingPatient)}
+                aria-invalid={Boolean(duplicatePatientIdMatch)}
                 className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 transition-colors disabled:bg-slate-50 disabled:text-slate-500 ${
                   duplicatePatientIdMatch
                     ? 'border-red-500 bg-red-50/50 text-red-900 focus:border-red-500 focus:ring-red-200'
-                    : 'border-slate-300 text-slate-900 focus:border-[#173782] focus:ring-[#173782]/15'
-                }`}
-              />
-              {duplicatePatientIdMatch ? (
-                <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-red-600">
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                  This ID already available ({duplicatePatientIdMatch.patientName})
-                </p>
-              ) : !editingPatient ? (
-                <p className="mt-1 text-xs text-slate-500">Auto-generated unique ID.</p>
-              ) : null}
-            </div>
-
-            <div>
-              <label
-                htmlFor="pf-file-no"
-                className={`block text-sm font-medium ${
-                  duplicateOldIdMatch ? 'text-red-700' : 'text-slate-700'
-                }`}
-              >
-                Old ID number <span className="text-slate-400 font-normal">(Optional)</span>
-              </label>
-              <input
-                id="pf-file-no"
-                type="text"
-                value={fileNumber}
-                onChange={(e) => setFileNumber(e.target.value)}
-                placeholder="e.g. F-1042 or manual file #"
-                aria-invalid={Boolean(duplicateOldIdMatch)}
-                className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 transition-colors ${
-                  duplicateOldIdMatch
-                    ? 'border-red-500 bg-red-50/60 text-red-900 placeholder:text-red-400 focus:border-red-500 focus:ring-red-200'
-                    : trashOldIdMatch
+                    : trashPatientIdMatch
                       ? 'border-amber-400 bg-amber-50/40 text-slate-900 focus:border-amber-500 focus:ring-amber-200'
                       : 'border-slate-300 text-slate-900 focus:border-[#173782] focus:ring-[#173782]/15'
                 }`}
               />
-              {duplicateOldIdMatch ? (
+              {duplicatePatientIdMatch ? (
                 <p
                   role="alert"
                   className="mt-1 flex items-center gap-1 text-xs font-semibold text-red-600"
                 >
                   <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                  This ID already available ({duplicateOldIdMatch.patientName} ·{' '}
-                  {duplicateOldIdMatch.patientId})
+                  This ID already available ({duplicatePatientIdMatch.patientName})
                 </p>
-              ) : trashOldIdMatch ? (
+              ) : trashPatientIdMatch ? (
                 <p className="mt-1 text-xs font-medium text-amber-700">
-                  Found in Trash ({trashOldIdMatch.patientName}). You can restore it from Trash.
+                  Found in Trash ({trashPatientIdMatch.patientName}). You can restore it from Trash.
                 </p>
-              ) : (
+              ) : !editingPatient ? (
                 <p className="mt-1 text-xs text-slate-500">
-                  Saved in the &ldquo;Old ID number&rdquo; sheet column.
+                  Auto-generated after highest existing ID (never duplicates or reuses gaps).
                 </p>
-              )}
+              ) : null}
             </div>
-          </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="pf-status" className="block text-sm font-medium text-slate-700">
                 Status
@@ -297,31 +242,31 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
                 ))}
               </select>
             </div>
+          </div>
 
-            <div>
-              <label htmlFor="pf-family" className="block text-sm font-medium text-slate-700">
-                <span className="inline-flex items-center gap-1.5">
-                  <Users className="h-3.5 w-3.5 text-slate-400" />
-                  Family <span className="text-slate-400 font-normal">(Optional)</span>
-                </span>
-              </label>
-              <select
-                id="pf-family"
-                value={familyId}
-                onChange={(e) => setFamilyId(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-              >
-                <option value="">No family linked</option>
-                {families.map((f) => {
-                  const count = familyMemberCounts.get(f.familyId) || 0;
-                  return (
-                    <option key={f.familyId} value={f.familyId}>
-                      {f.familyName} ({count} {count === 1 ? 'member' : 'members'})
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
+          <div>
+            <label htmlFor="pf-family" className="block text-sm font-medium text-slate-700">
+              <span className="inline-flex items-center gap-1.5">
+                <Users className="h-3.5 w-3.5 text-slate-400" />
+                Family <span className="text-slate-400 font-normal">(Optional)</span>
+              </span>
+            </label>
+            <select
+              id="pf-family"
+              value={familyId}
+              onChange={(e) => setFamilyId(e.target.value)}
+              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              <option value="">No family linked</option>
+              {families.map((f) => {
+                const count = familyMemberCounts.get(f.familyId) || 0;
+                return (
+                  <option key={f.familyId} value={f.familyId}>
+                    {f.familyName} ({count} {count === 1 ? 'member' : 'members'})
+                  </option>
+                );
+              })}
+            </select>
           </div>
 
           <div>
@@ -344,13 +289,13 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
             <span className="block text-sm font-medium text-slate-700">
               Category <span className="text-red-500">*</span>
             </span>
-            <div className="mt-1.5 grid grid-cols-2 gap-2">
+            <div className="mt-1.5 grid grid-cols-3 gap-2">
               {PATIENT_CATEGORIES.map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => setCategory(cat)}
-                  className={`rounded-lg border px-4 py-2 text-sm font-semibold transition-colors cursor-pointer ${
+                  className={`rounded-lg border px-3 py-2 text-sm font-semibold transition-colors cursor-pointer ${
                     category === cat
                       ? 'border-[#173782] bg-[#eef2fa] text-[#173782]'
                       : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'

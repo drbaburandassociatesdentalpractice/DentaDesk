@@ -137,7 +137,6 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
         (m) =>
           m.patientName.toLowerCase().includes(q) ||
           m.patientId.toLowerCase().includes(q) ||
-          (m.fileNumber || '').toLowerCase().includes(q) ||
           m.phone1.toLowerCase().includes(q)
       );
     });
@@ -207,7 +206,6 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
         return (
           p.patientName.toLowerCase().includes(q) ||
           p.patientId.toLowerCase().includes(q) ||
-          (p.fileNumber || '').toLowerCase().includes(q) ||
           p.phone1.toLowerCase().includes(q)
         );
       })
@@ -231,7 +229,6 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
         return (
           p.patientName.toLowerCase().includes(q) ||
           p.patientId.toLowerCase().includes(q) ||
-          (p.fileNumber || '').toLowerCase().includes(q) ||
           p.phone1.toLowerCase().includes(q)
         );
       })
@@ -343,10 +340,12 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
             const members = membersByFamilyId.get(key) || [];
             const activeCount = members.filter((m) => m.status === 'Active').length;
             const orthoCount = members.filter((m) => m.category === 'Ortho').length;
-            const generalCount = members.length - orthoCount;
+            const alignerCount = members.filter((m) => m.category === 'Aligner').length;
+            const generalCount = members.length - orthoCount - alignerCount;
             const isExpanded = expandedIds.has(key) || Boolean(search.trim());
             const orthoTheme = getCategoryColor('Ortho');
             const generalTheme = getCategoryColor('General');
+            const alignerTheme = getCategoryColor('Aligner');
 
             return (
               <section
@@ -392,6 +391,12 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
                           <span className={`h-2 w-2 rounded-full ${generalTheme.dotClass}`} />
                           General: {generalCount}
                         </span>
+                        {alignerCount > 0 && (
+                          <span className="inline-flex items-center gap-1">
+                            <span className={`h-2 w-2 rounded-full ${alignerTheme.dotClass}`} />
+                            Aligner: {alignerCount}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </button>
@@ -452,7 +457,7 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
                           <thead className="border-b border-slate-200/70 bg-slate-50 text-xs font-semibold text-slate-500">
                             <tr>
                               <th className="px-5 py-2.5">Patient</th>
-                              <th className="px-4 py-2.5">ID / Old ID</th>
+                              <th className="px-4 py-2.5">Patient ID</th>
                               <th className="px-4 py-2.5">Category</th>
                               <th className="px-4 py-2.5">Phone</th>
                               <th className="px-4 py-2.5">Status</th>
@@ -475,9 +480,6 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
                                 </td>
                                 <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
                                   <span>{m.patientId}</span>
-                                  {m.fileNumber && (
-                                    <span className="text-slate-400"> · Old ID #{m.fileNumber}</span>
-                                  )}
                                 </td>
                                 <td className="px-4 py-3 whitespace-nowrap">
                                   <CategoryLabel category={m.category} />
@@ -624,7 +626,6 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
                                 </p>
                                 <p className="font-mono text-[11px] text-slate-500 truncate">
                                   {p.patientId}
-                                  {p.fileNumber ? ` · Old ID #${p.fileNumber}` : ''}
                                   {p.phone1 ? ` · ${p.phone1}` : ''}
                                 </p>
                               </div>
@@ -705,7 +706,7 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
                   autoFocus
                   value={pickerSearch}
                   onChange={(e) => setPickerSearch(e.target.value)}
-                  placeholder="Search patient by name, ID, Old ID, or phone..."
+                  placeholder="Search patient by name, ID, or phone..."
                   className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm"
                 />
               </div>
@@ -731,7 +732,6 @@ export const FamiliesPage: React.FC<FamiliesPageProps> = ({
                           </p>
                           <p className="font-mono text-xs text-slate-500 truncate">
                             {p.patientId}
-                            {p.fileNumber ? ` · Old ID #${p.fileNumber}` : ''}
                             {p.phone1 ? ` · ${p.phone1}` : ''}
                           </p>
                           {otherFam && (

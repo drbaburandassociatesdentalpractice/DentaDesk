@@ -1,4 +1,4 @@
-export type PatientCategory = 'Ortho' | 'General';
+export type PatientCategory = 'Ortho' | 'General' | 'Aligner';
 export type PatientStatus = 'Active' | 'Inactive';
 export type AppointmentStatus =
   | 'Upcoming'
@@ -14,7 +14,6 @@ export type NotificationType = 'upcoming_24h' | 'upcoming_1h' | 'upcoming_15m' |
 
 export interface Patient {
   patientId: string;
-  fileNumber?: string; // Optional Old ID number / manual paper file number
   familyId?: string; // Optional link to FAMILIES sheet tab
   patientName: string;
   category: PatientCategory;
@@ -178,7 +177,6 @@ export type RowAction = 'import' | 'update' | 'skip';
 
 export type ImportFieldKey =
   | 'patientId'
-  | 'fileNumber'
   | 'patientName'
   | 'category'
   | 'status'
@@ -202,7 +200,6 @@ export interface ValidatedImportRow {
   rowIndex: number;
   originalPatientId: string;
   resolvedPatientId: string;
-  fileNumber: string;
   idWasGenerated: boolean;
   patientName: string;
   rawCategory: string;
@@ -234,6 +231,18 @@ export interface ImportSummary {
   toImport: number;
   toUpdate: number;
   toSkip: number;
+}
+
+export interface MissingIdSummary {
+  prefix: string;
+  padWidth: number;
+  minNumber: number;
+  maxNumber: number;
+  rangeStart: number;
+  totalMissing: number;
+  missingNumbers: number[];
+  missingIds: string[];
+  missingRanges: string[];
 }
 
 export type PageRoute =

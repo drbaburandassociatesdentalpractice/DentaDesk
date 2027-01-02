@@ -190,6 +190,7 @@ html[data-theme="bw"] .bg-violet-50,
 html[data-theme="bw"] .bg-orange-50,
 html[data-theme="bw"] .bg-pink-50,
 html[data-theme="bw"] .bg-cyan-50,
+html[data-theme="bw"] .bg-sky-50,
 html[data-theme="bw"] .bg-yellow-50 {
   background-color: #1f1f1f;
 }
@@ -221,6 +222,7 @@ html[data-theme="bw"] .text-violet-700,
 html[data-theme="bw"] .text-orange-700,
 html[data-theme="bw"] .text-pink-700,
 html[data-theme="bw"] .text-cyan-700,
+html[data-theme="bw"] .text-sky-700,
 html[data-theme="bw"] .text-yellow-800 {
   color: #fafafa;
 }
@@ -237,6 +239,7 @@ html[data-theme="bw"] .border-violet-200,
 html[data-theme="bw"] .border-orange-200,
 html[data-theme="bw"] .border-pink-200,
 html[data-theme="bw"] .border-cyan-200,
+html[data-theme="bw"] .border-sky-200,
 html[data-theme="bw"] .border-yellow-200,
 html[data-theme="bw"] .divide-slate-100 > :not(:last-child),
 html[data-theme="bw"] .divide-slate-200 > :not(:last-child) {

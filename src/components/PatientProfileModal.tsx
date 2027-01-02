@@ -207,14 +207,6 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span className="font-mono tabular-nums">{patient.patientId}</span>
-              {patient.fileNumber && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums text-slate-700 font-medium">
-                    Old ID #{patient.fileNumber}
-                  </span>
-                </>
-              )}
               <span aria-hidden="true">·</span>
               <CategoryLabel category={patient.category} />
               <span aria-hidden="true">·</span>

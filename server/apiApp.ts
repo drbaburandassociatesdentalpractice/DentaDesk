@@ -56,7 +56,6 @@ import {
   getLocalDateString,
 } from '../src/utils/appointmentLogic';
 import {
-  findDuplicateOldIdNumber,
   generateNextFamilyId,
   generateNextPatientId,
   generateNextTrashId,
@@ -164,8 +163,8 @@ function handleError(res: Response, err: unknown) {
 }
 
 function validateCategory(val: unknown): PatientCategory {
-  if (val === 'Ortho' || val === 'General') return val;
-  throw new GoogleApiError(400, 'Category must strictly be "Ortho" or "General".');
+  if (val === 'Ortho' || val === 'General' || val === 'Aligner') return val;
+  throw new GoogleApiError(400, 'Category must strictly be "Ortho", "General", or "Aligner".');
 }
 
 function validatePatientStatus(val: unknown): PatientStatus {
@@ -369,20 +368,9 @@ export function createApiApp(): express.Express {
       const patientId =
         requestedId || generateNextPatientId(data.patients.map((p) => p.patientId));
       const today = getLocalDateString(new Date(), data.settings.timeZone);
-      const fileNumber = String(req.body?.fileNumber || '').trim() || undefined;
-      if (fileNumber) {
-        const dupOld = findDuplicateOldIdNumber(data.patients, fileNumber);
-        if (dupOld) {
-          throw new GoogleApiError(
-            409,
-            `This ID already available (${dupOld.patientName} — ${dupOld.patientId}).`
-          );
-        }
-      }
       const familyId = String(req.body?.familyId || '').trim() || undefined;
       const patient: Patient = {
         patientId,
-        fileNumber,
         familyId,
         patientName,
         category,
@@ -426,23 +414,8 @@ export function createApiApp(): express.Express {
       const patientName = String(req.body?.patientName ?? existing.patientName).trim();
       if (!patientName) throw new GoogleApiError(400, 'Patient name is required.');
 
-      const nextFileNumber =
-        req.body?.fileNumber !== undefined
-          ? String(req.body.fileNumber || '').trim() || undefined
-          : existing.fileNumber;
-      if (nextFileNumber) {
-        const dupOld = findDuplicateOldIdNumber(data.patients, nextFileNumber, existing.patientId);
-        if (dupOld) {
-          throw new GoogleApiError(
-            409,
-            `This ID already available (${dupOld.patientName} — ${dupOld.patientId}).`
-          );
-        }
-      }
-
       const updated: Patient = {
         ...existing,
-        fileNumber: nextFileNumber,
         familyId:
           req.body?.familyId !== undefined
             ? String(req.body.familyId || '').trim() || undefined
@@ -477,7 +450,7 @@ export function createApiApp(): express.Express {
         req.accessToken!,
         spreadsheetId,
         SHEET_TABS.PATIENTS,
-        'N',
+        'M',
         updatedList.map(patientToRow)
       );
       res.json({ patient: updated });
@@ -518,7 +491,7 @@ export function createApiApp(): express.Express {
         itemType: 'patient',
         originalId: target.patientId,
         title: `${target.patientName} (${target.patientId})`,
-        summary: `${target.category} • ${target.status}${target.fileNumber ? ` • Old ID #${target.fileNumber}` : ''} • ${archivedAppts.length} appt(s), ${archivedNotes.length} note(s)`,
+        summary: `${target.category} • ${target.status} • ${archivedAppts.length} appt(s), ${archivedNotes.length} note(s)`,
         payloadJson: JSON.stringify({
           patient: target,
           appointments: archivedAppts,
@@ -539,7 +512,7 @@ export function createApiApp(): express.Express {
         req.accessToken!,
         spreadsheetId,
         SHEET_TABS.PATIENTS,
-        'N',
+        'M',
         remainingPatients.map(patientToRow)
       );
 
@@ -740,7 +713,6 @@ export function createApiApp(): express.Express {
 
       const incoming: Array<{
         patientId: string;
-        fileNumber?: string;
         patientName: string;
         category: PatientCategory;
         phone1: string;
@@ -789,10 +761,6 @@ export function createApiApp(): express.Express {
             const prev = working[idx];
             working[idx] = {
               ...prev,
-              fileNumber:
-                rec.fileNumber !== undefined
-                  ? String(rec.fileNumber || '').trim() || prev.fileNumber
-                  : prev.fileNumber,
               patientName: name,
               category,
               phone1: normalizePhoneText(rec.phone1),
@@ -817,7 +785,6 @@ export function createApiApp(): express.Express {
         } else {
           const newPatient: Patient = {
             patientId: id,
-            fileNumber: String(rec.fileNumber || '').trim() || undefined,
             patientName: name,
             category,
             phone1: normalizePhoneText(rec.phone1),
@@ -843,7 +810,7 @@ export function createApiApp(): express.Express {
           req.accessToken!,
           spreadsheetId,
           SHEET_TABS.PATIENTS,
-          'N',
+          'M',
           working.map(patientToRow)
         );
       } else if (toAppend.length > 0) {
@@ -1885,7 +1852,7 @@ export function createApiApp(): express.Express {
           req.accessToken!,
           spreadsheetId,
           SHEET_TABS.PATIENTS,
-          'N',
+          'M',
           updatedPatients.map(patientToRow)
         );
       }
@@ -1990,7 +1957,7 @@ export function createApiApp(): express.Express {
           req.accessToken!,
           spreadsheetId,
           SHEET_TABS.PATIENTS,
-          'N',
+          'M',
           updatedPatients.map(patientToRow)
         );
       }
@@ -2031,7 +1998,7 @@ export function createApiApp(): express.Express {
         req.accessToken!,
         spreadsheetId,
         SHEET_TABS.PATIENTS,
-        'N',
+        'M',
         list.map(patientToRow)
       );
       res.json({ patient: updated });
@@ -2066,7 +2033,7 @@ export function createApiApp(): express.Express {
         req.accessToken!,
         spreadsheetId,
         SHEET_TABS.PATIENTS,
-        'N',
+        'M',
         list.map(patientToRow)
       );
       res.json({ patient: updated });
@@ -2262,7 +2229,7 @@ export function createApiApp(): express.Express {
             req.accessToken!,
             spreadsheetId,
             SHEET_TABS.PATIENTS,
-            'N',
+            'M',
             nextPatients.map(patientToRow)
           );
         }
@@ -2366,7 +2333,6 @@ export function createApiApp(): express.Express {
           seenIds.add(key);
           return {
             patientId,
-            fileNumber: String(r?.fileNumber || '').trim() || undefined,
             familyId: String(r?.familyId || '').trim() || undefined,
             patientName,
             category: validateCategory(r?.category || 'General'),
@@ -2385,7 +2351,7 @@ export function createApiApp(): express.Express {
           req.accessToken!,
           spreadsheetId,
           SHEET_TABS.PATIENTS,
-          'N',
+          'M',
           clean.map(patientToRow)
         );
         res.json({ tabName, count: clean.length, patients: clean });

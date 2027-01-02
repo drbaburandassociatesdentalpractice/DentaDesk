@@ -132,7 +132,6 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
         ...prev,
         {
           patientId: nextId,
-          fileNumber: '',
           familyId: '',
           patientName: '',
           category: 'General',
@@ -372,9 +371,6 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
                   <th className="border-b border-r border-slate-200 px-2.5 py-2 min-w-[180px]">
                     Address
                   </th>
-                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-28">
-                    Old ID number
-                  </th>
                   <th className="border-b border-r border-slate-200 px-2.5 py-2 w-32">Family ID</th>
                   {canEditCurrentTab && (
                     <th className="border-b border-slate-200 px-2 py-2 w-12 text-center">Del</th>
@@ -414,6 +410,7 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
                       >
                         <option value="Ortho">Ortho</option>
                         <option value="General">General</option>
+                        <option value="Aligner">Aligner</option>
                       </select>
                     </td>
                     <td className="border-b border-r border-slate-100 p-0">
@@ -495,15 +492,6 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
                         onChange={(e) => updatePatientCell(idx, 'address', e.target.value)}
                         placeholder="—"
                         className="w-full bg-transparent px-2.5 py-2 text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
-                      />
-                    </td>
-                    <td className="border-b border-r border-slate-100 p-0">
-                      <input
-                        disabled={!canEditCurrentTab}
-                        value={row.fileNumber || ''}
-                        onChange={(e) => updatePatientCell(idx, 'fileNumber', e.target.value)}
-                        placeholder="—"
-                        className="w-full bg-transparent px-2.5 py-2 font-mono text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
                       />
                     </td>
                     <td className="border-b border-r border-slate-100 p-0">

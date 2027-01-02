@@ -6,8 +6,9 @@ import {
   buildErrorReportCsv,
   buildPatientsBackupCsv,
   buildPatientsTemplateMatrix,
-  findDuplicateOldIdNumber,
+  comparePatientIds,
   findDuplicatePatientId,
+  findMissingPatientIds,
   generateNextFamilyId,
   generateNextPatientId,
   isValidEmailFormat,
@@ -23,7 +24,6 @@ import type { Patient } from '../types';
 const sampleExisting: Patient[] = [
   {
     patientId: 'PAT-0001',
-    fileNumber: 'F-908',
     patientName: 'Ahmed Khan',
     category: 'Ortho',
     phone1: '03001234567',
@@ -50,20 +50,25 @@ const sampleExisting: Patient[] = [
   },
 ];
 
-test('generateNextPatientId picks max numeric suffix + 1', () => {
+test('generateNextPatientId picks max numeric suffix + 1 and never backfills gaps', () => {
   assert.equal(generateNextPatientId([]), 'PAT-0001');
   assert.equal(generateNextPatientId(['PAT-0001', 'PAT-0042']), 'PAT-0043');
+  assert.equal(generateNextPatientId(['PAT-0002', 'PAT-0005']), 'PAT-0006');
   assert.equal(generateNextPatientId(['EXT-900', 'PAT-0005']), 'PAT-0006');
 });
 
-test('normalizeCategory maps only to Ortho or General and flags unknown values', () => {
+test('normalizeCategory maps to Ortho, General, or Aligner and flags unknown values', () => {
   assert.equal(normalizeCategory('Ortho'), 'Ortho');
   assert.equal(normalizeCategory('Orthodontics'), 'Ortho');
   assert.equal(normalizeCategory('Orthodontic'), 'Ortho');
+  assert.equal(normalizeCategory('Aligner'), 'Aligner');
+  assert.equal(normalizeCategory('aligners'), 'Aligner');
+  assert.equal(normalizeCategory('Clear Aligner'), 'Aligner');
+  assert.equal(normalizeCategory('Invisalign'), 'Aligner');
   assert.equal(normalizeCategory('General Dentistry'), 'General');
   assert.equal(normalizeCategory('General Patient'), 'General');
   assert.equal(normalizeCategory('Endodontics'), null);
-  assert.equal(normalizeCategory('Endodontics', { Endodontics: 'General' }), 'General');
+  assert.equal(normalizeCategory('Endodontics', { Endodontics: 'Aligner' }), 'Aligner');
 });
 
 test('normalizePhoneText preserves leading zeros and international prefixes', () => {
@@ -76,7 +81,6 @@ test('normalizePhoneText preserves leading zeros and international prefixes', ()
 test('autoMapImportHeaders recognizes common spreadsheet column variations', () => {
   const mapping = autoMapImportHeaders([
     'Registration Number',
-    'Old File No',
     'Full Name',
     'Patient Type',
     'Mobile',
@@ -86,7 +90,6 @@ test('autoMapImportHeaders recognizes common spreadsheet column variations', () 
     'Patient Status',
   ]);
   assert.equal(mapping.patientId, 'Registration Number');
-  assert.equal(mapping.fileNumber, 'Old File No');
   assert.equal(mapping.patientName, 'Full Name');
   assert.equal(mapping.category, 'Patient Type');
   assert.equal(mapping.phone1, 'Mobile');
@@ -160,9 +163,8 @@ test('bulk import validation handles 150 patients, preserves IDs, flags duplicat
   assert.ok(errCsv.includes('Unknown category'));
 });
 
-test('matchesPatientSearch searches by ID, File No., name, family name, and any phone number', () => {
+test('matchesPatientSearch searches by ID, name, family name, and any phone number', () => {
   assert.equal(matchesPatientSearch(sampleExisting[0], 'PAT-0001'), true);
-  assert.equal(matchesPatientSearch(sampleExisting[0], 'F-908'), true);
   assert.equal(matchesPatientSearch(sampleExisting[0], 'ahmed'), true);
   assert.equal(matchesPatientSearch(sampleExisting[0], '03219876543'), true);
   assert.equal(matchesPatientSearch(sampleExisting[1], '04235761234'), true);
@@ -170,22 +172,48 @@ test('matchesPatientSearch searches by ID, File No., name, family name, and any 
   assert.equal(matchesPatientSearch(sampleExisting[0], '999999'), false);
 });
 
-test('findDuplicateOldIdNumber and findDuplicatePatientId catch case-insensitive collisions and honor exclusions', () => {
-  assert.equal(findDuplicateOldIdNumber(sampleExisting, 'f-908')?.patientId, 'PAT-0001');
-  assert.equal(findDuplicateOldIdNumber(sampleExisting, 'F-908', 'PAT-0001'), null);
-  assert.equal(findDuplicateOldIdNumber(sampleExisting, '   '), null);
-  assert.equal(findDuplicateOldIdNumber(sampleExisting, 'NEW-123'), null);
-
+test('findDuplicatePatientId catches case-insensitive collisions and honors exclusions', () => {
   assert.equal(findDuplicatePatientId(sampleExisting, 'pat-0042')?.patientName, 'Sara Ali');
   assert.equal(findDuplicatePatientId(sampleExisting, 'PAT-0042', 'PAT-0042'), null);
   assert.equal(findDuplicatePatientId(sampleExisting, 'PAT-9999'), null);
 });
 
-test('generateNextFamilyId sequences properly and Old ID number alias maps cleanly', () => {
+test('generateNextFamilyId sequences properly', () => {
   assert.equal(generateNextFamilyId([]), 'FAM-001');
   assert.equal(generateNextFamilyId(['FAM-001', 'FAM-009']), 'FAM-010');
-  const mapping = autoMapImportHeaders(['Old ID number', 'Patient Name']);
-  assert.equal(mapping.fileNumber, 'Old ID number');
+});
+
+test('comparePatientIds sorts numerically regardless of zero-padding', () => {
+  const ids = ['PAT-0002', 'PAT-0100', 'PAT-0010', 'PAT-0001'];
+  const desc = [...ids].sort((a, b) => -comparePatientIds(a, b));
+  assert.deepEqual(desc, ['PAT-0100', 'PAT-0010', 'PAT-0002', 'PAT-0001']);
+
+  const plain = ['9', '100', '2', '25'];
+  assert.deepEqual(
+    [...plain].sort((a, b) => -comparePatientIds(a, b)),
+    ['100', '25', '9', '2']
+  );
+});
+
+test('findMissingPatientIds detects gaps and formats ranges cleanly', () => {
+  assert.equal(findMissingPatientIds([]).totalMissing, 0);
+  assert.equal(findMissingPatientIds(['PAT-0001', 'PAT-0002', 'PAT-0003']).totalMissing, 0);
+
+  const gapped = findMissingPatientIds(['PAT-0002', 'PAT-0003', 'PAT-0007', 'PAT-0009']);
+  assert.equal(gapped.totalMissing, 5);
+  assert.deepEqual(gapped.missingIds, ['PAT-0001', 'PAT-0004', 'PAT-0005', 'PAT-0006', 'PAT-0008']);
+  assert.deepEqual(gapped.missingRanges, ['PAT-0001', 'PAT-0004 – PAT-0006', 'PAT-0008']);
+
+  const plain = findMissingPatientIds(['1', '2', '5']);
+  assert.equal(plain.totalMissing, 2);
+  assert.deepEqual(plain.missingIds, ['3', '4']);
+  assert.deepEqual(plain.missingRanges, ['3 – 4']);
+
+  // High starting sequence (> 50) starts gap check at minNumber instead of 1
+  const highStart = findMissingPatientIds(['PAT-1001', 'PAT-1004']);
+  assert.equal(highStart.rangeStart, 1001);
+  assert.equal(highStart.totalMissing, 2);
+  assert.deepEqual(highStart.missingIds, ['PAT-1002', 'PAT-1003']);
 });
 
 test('autoMapImportHeaders matches the exact 12-column Excel format', () => {
@@ -225,7 +253,7 @@ test('matchesPatientSearch searches by email and address as well as ID/name/phon
   assert.equal(matchesPatientSearch(sampleExisting[0], 'gulberg'), true);
 });
 
-test('buildPatientsBackupCsv starts with exact 12 Excel columns and appends Old ID & Family metadata', () => {
+test('buildPatientsBackupCsv starts with exact 12 Excel columns and appends Family metadata', () => {
   const families = new Map<string, string>([
     ['FAM-001', 'Khan Family'],
   ]);
@@ -237,11 +265,11 @@ test('buildPatientsBackupCsv starts with exact 12 Excel columns and appends Old 
   const [header, firstRow] = csv.split('\r\n');
   assert.equal(
     header,
-    'Patient ID,Patient Name,Category,Status,Phone 1,Phone 2,Phone 3,Other Phone Number,Email Address,Added Date,Updated Date,Address,Old ID number,Family ID,Family Name'
+    'Patient ID,Patient Name,Category,Status,Phone 1,Phone 2,Phone 3,Other Phone Number,Email Address,Added Date,Updated Date,Address,Family ID,Family Name'
   );
   assert.ok(firstRow.includes('ahmed.khan@example.com'));
   assert.ok(firstRow.includes('Block B, Gulberg, Lahore'));
-  assert.ok(firstRow.includes('F-908'));
+  assert.ok(firstRow.includes('FAM-001'));
   assert.ok(firstRow.includes('Khan Family'));
 });
 

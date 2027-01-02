@@ -95,6 +95,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     const inactive = patients.length - active;
     const ortho = patients.filter((p) => p.category === 'Ortho').length;
     const general = patients.filter((p) => p.category === 'General').length;
+    const aligner = patients.filter((p) => p.category === 'Aligner').length;
     const todayAppts = appointments.filter((a) => a.date === todayStr && a.status !== 'Rescheduled').length;
     const upcomingAppts = appointments.filter((a) => a.status === 'Upcoming').length;
     const missedAppts = appointments.filter((a) => a.status === 'Missed').length;
@@ -113,6 +114,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       inactive,
       ortho,
       general,
+      aligner,
       todayAppts,
       upcomingAppts,
       missedAppts,
@@ -174,9 +176,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </button>
           <div className="text-xs text-slate-500 font-mono tabular-nums">
             {appt.patientId}
-            {patient?.fileNumber && (
-              <span className="text-slate-400"> · Old ID #{patient.fileNumber}</span>
-            )}
             {patient && (
               <>
                 <span aria-hidden="true"> · </span>
@@ -257,6 +256,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const orthoTheme = getCategoryColor('Ortho');
   const generalTheme = getCategoryColor('General');
+  const alignerTheme = getCategoryColor('Aligner');
 
   const statCards: Array<{
     label: string;
@@ -305,6 +305,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       accentHex: generalTheme.hex,
       hint: 'Filter General patients',
       onClick: () => onOpenPatientsFilter({ category: 'General', status: 'All', inactivity: 'all' }),
+    },
+    {
+      label: 'Aligner',
+      value: stats.aligner,
+      color: alignerTheme.textClass,
+      accentHex: alignerTheme.hex,
+      hint: 'Filter Aligner patients',
+      onClick: () => onOpenPatientsFilter({ category: 'Aligner', status: 'All', inactivity: 'all' }),
     },
     {
       label: 'Today',
@@ -374,7 +382,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       </div>
 
       {/* Clickable Statistics strip with color accent bars */}
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 sm:grid-cols-4 2xl:grid-cols-8">
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9">
         {statCards.map((item) => (
           <button
             key={item.label}

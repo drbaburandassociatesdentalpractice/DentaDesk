@@ -522,7 +522,6 @@ export default function App() {
   // Patient handlers
   const handleSavePatient = async (payload: {
     patientId?: string;
-    fileNumber?: string;
     familyId?: string;
     patientName: string;
     category: PatientCategory;
@@ -605,7 +604,7 @@ export default function App() {
       description:
         'This removes the patient from your active list and stores them in Trash. You can restore them anytime until you permanently delete them from Trash.',
       details: [
-        `Patient ID: ${patient.patientId}${patient.fileNumber ? ` · Old ID #${patient.fileNumber}` : ''}`,
+        `Patient ID: ${patient.patientId}`,
         `Category: ${patient.category}`,
         `Appointments linked: ${apptCount}`,
       ],

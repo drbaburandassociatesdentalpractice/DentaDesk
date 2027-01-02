@@ -84,7 +84,7 @@ export const SignedOutScreen: React.FC<SignedOutScreenProps> = ({
               <div className="flex items-start gap-3">
                 <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-[#173782]" aria-hidden="true" />
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Strictly Ortho and General</h2>
+                  <h2 className="text-sm font-semibold text-slate-900">Ortho, General, and Aligner</h2>
                   <p className="mt-1 text-sm text-slate-600">
                     Zero medical clutter — built strictly for patient lists, phone numbers, categories, and visits.
                   </p>

@@ -3,6 +3,7 @@ import type {
   ImportColumnMapping,
   ImportFieldKey,
   ImportSummary,
+  MissingIdSummary,
   Patient,
   PatientCategory,
   PatientStatus,
@@ -10,7 +11,7 @@ import type {
   ValidatedImportRow,
 } from '../types';
 
-export const PATIENT_CATEGORIES: PatientCategory[] = ['Ortho', 'General'];
+export const PATIENT_CATEGORIES: PatientCategory[] = ['Ortho', 'General', 'Aligner'];
 export const PATIENT_STATUSES: PatientStatus[] = ['Active', 'Inactive'];
 
 export const PATIENT_EXCEL_HEADERS = [
@@ -30,7 +31,6 @@ export const PATIENT_EXCEL_HEADERS = [
 
 export const PATIENT_FULL_HEADERS = [
   ...PATIENT_EXCEL_HEADERS,
-  'Old ID number',
   'Family ID',
 ] as const;
 
@@ -46,22 +46,6 @@ export const IMPORT_FIELD_ALIASES: Record<ImportFieldKey, string[]> = {
     'record id',
     'pat id',
     'mrn',
-  ],
-  fileNumber: [
-    'old id number',
-    'old id no',
-    'old id',
-    'file no',
-    'file number',
-    'old file no',
-    'old file number',
-    'manual id',
-    'manual file no',
-    'paper id',
-    'paper file no',
-    'chart no',
-    'chart number',
-    'secondary id',
   ],
   patientName: [
     'patient name',
@@ -171,7 +155,6 @@ function normalizeHeader(h: string): string {
 export function autoMapImportHeaders(headers: string[]): ImportColumnMapping {
   const mapping: ImportColumnMapping = {
     patientId: '',
-    fileNumber: '',
     patientName: '',
     category: '',
     status: '',
@@ -262,12 +245,21 @@ export function normalizeCategory(
   }
   const lower = cleaned.toLowerCase();
   if (
+    lower === 'aligner' ||
+    lower === 'aligners' ||
+    lower === 'clear aligner' ||
+    lower === 'clear aligners' ||
+    lower === 'invisalign' ||
+    lower.startsWith('aligner')
+  ) {
+    return 'Aligner';
+  }
+  if (
     lower === 'ortho' ||
     lower === 'orthodontic' ||
     lower === 'orthodontics' ||
     lower === 'orthodontia' ||
     lower === 'braces' ||
-    lower === 'aligners' ||
     lower.startsWith('ortho')
   ) {
     return 'Ortho';
@@ -300,6 +292,164 @@ export function normalizeStatus(raw: string): { status: PatientStatus; valid: bo
     return { status: 'Inactive', valid: true, missing: false };
   }
   return { status: 'Active', valid: false, missing: false };
+}
+
+export function extractPatientIdParts(
+  patientId: string
+): { prefix: string; num: number; digits: string } | null {
+  const trimmed = (patientId || '').trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(.*?)(\d+)$/);
+  if (!match) return null;
+  const num = parseInt(match[2], 10);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return {
+    prefix: match[1].toUpperCase(),
+    num,
+    digits: match[2],
+  };
+}
+
+export function comparePatientIds(a: string, b: string): number {
+  const pa = extractPatientIdParts(a);
+  const pb = extractPatientIdParts(b);
+  if (pa && pb) {
+    if (pa.prefix === pb.prefix) {
+      if (pa.num !== pb.num) return pa.num - pb.num;
+    } else {
+      const pCmp = pa.prefix.localeCompare(pb.prefix, undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      if (pCmp !== 0) return pCmp;
+      if (pa.num !== pb.num) return pa.num - pb.num;
+    }
+  } else if (pa && !pb) {
+    return -1;
+  } else if (!pa && pb) {
+    return 1;
+  }
+  return (a || '').localeCompare(b || '', undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+}
+
+function formatSequenceId(prefix: string, num: number, padWidth: number): string {
+  const numStr = padWidth > 0 ? String(num).padStart(padWidth, '0') : String(num);
+  return `${prefix}${numStr}`;
+}
+
+export function findMissingPatientIds(
+  ids: Iterable<string>,
+  options?: { maxListedIds?: number; maxListedRanges?: number }
+): MissingIdSummary {
+  const maxListedIds = options?.maxListedIds ?? 200;
+  const maxListedRanges = options?.maxListedRanges ?? 50;
+
+  const byPrefix = new Map<
+    string,
+    { numbers: Set<number>; maxDigitLen: number; hasUnpadded: boolean }
+  >();
+
+  for (const rawId of ids) {
+    const parts = extractPatientIdParts(rawId);
+    if (!parts || parts.num <= 0) continue;
+    let bucket = byPrefix.get(parts.prefix);
+    if (!bucket) {
+      bucket = { numbers: new Set<number>(), maxDigitLen: 0, hasUnpadded: false };
+      byPrefix.set(parts.prefix, bucket);
+    }
+    bucket.numbers.add(parts.num);
+    if (parts.digits.length > bucket.maxDigitLen) {
+      bucket.maxDigitLen = parts.digits.length;
+    }
+    if (parts.digits.length === 1 || !parts.digits.startsWith('0')) {
+      bucket.hasUnpadded = true;
+    }
+  }
+
+  if (byPrefix.size === 0) {
+    return {
+      prefix: 'PAT-',
+      padWidth: 4,
+      minNumber: 0,
+      maxNumber: 0,
+      rangeStart: 0,
+      totalMissing: 0,
+      missingNumbers: [],
+      missingIds: [],
+      missingRanges: [],
+    };
+  }
+
+  // Pick dominant prefix (most unique IDs; tie-break PAT- then alphabetical)
+  let prefix = '';
+  let bestCount = -1;
+  for (const [p, data] of byPrefix.entries()) {
+    const count = data.numbers.size;
+    if (
+      count > bestCount ||
+      (count === bestCount && p === 'PAT-') ||
+      (count === bestCount && prefix !== 'PAT-' && p.localeCompare(prefix) < 0)
+    ) {
+      bestCount = count;
+      prefix = p;
+    }
+  }
+
+  const dominant = byPrefix.get(prefix)!;
+  const sortedNums = Array.from(dominant.numbers).sort((a, b) => a - b);
+  const minNumber = sortedNums[0];
+  const maxNumber = sortedNums[sortedNums.length - 1];
+  const rangeStart = minNumber <= 50 ? 1 : minNumber;
+
+  const padWidth =
+    prefix === '' && dominant.hasUnpadded ? 0 : dominant.maxDigitLen;
+
+  let totalMissing = 0;
+  const missingNumbers: number[] = [];
+  const missingIds: string[] = [];
+  const missingRanges: string[] = [];
+
+  let cursor = rangeStart;
+  for (const n of sortedNums) {
+    if (n < cursor) continue;
+    if (n > cursor) {
+      const gapStart = cursor;
+      const gapEnd = n - 1;
+      const gapLen = gapEnd - gapStart + 1;
+      totalMissing += gapLen;
+
+      if (missingRanges.length < maxListedRanges) {
+        const startId = formatSequenceId(prefix, gapStart, padWidth);
+        const endId = formatSequenceId(prefix, gapEnd, padWidth);
+        missingRanges.push(gapStart === gapEnd ? startId : `${startId} – ${endId}`);
+      }
+
+      if (missingNumbers.length < maxListedIds) {
+        const take = Math.min(gapLen, maxListedIds - missingNumbers.length);
+        for (let k = 0; k < take; k++) {
+          const val = gapStart + k;
+          missingNumbers.push(val);
+          missingIds.push(formatSequenceId(prefix, val, padWidth));
+        }
+      }
+    }
+    cursor = n + 1;
+  }
+
+  return {
+    prefix,
+    padWidth,
+    minNumber,
+    maxNumber,
+    rangeStart,
+    totalMissing,
+    missingNumbers,
+    missingIds,
+    missingRanges,
+  };
 }
 
 export function extractPatientNumericSuffix(patientId: string): number {
@@ -366,23 +516,6 @@ export function findDuplicatePatientId(
     const pid = p.patientId.trim().toUpperCase();
     if (exclude && pid === exclude) continue;
     if (pid === target) return p;
-  }
-  return null;
-}
-
-export function findDuplicateOldIdNumber(
-  patients: Patient[],
-  candidateOldId: string,
-  excludePatientId?: string
-): Patient | null {
-  const target = candidateOldId.trim().toUpperCase();
-  if (!target) return null;
-  const exclude = excludePatientId ? excludePatientId.trim().toUpperCase() : '';
-  for (const p of patients) {
-    const pid = p.patientId.trim().toUpperCase();
-    if (exclude && pid === exclude) continue;
-    const existingOld = (p.fileNumber || '').trim().toUpperCase();
-    if (existingOld && existingOld === target) return p;
   }
   return null;
 }
@@ -505,7 +638,6 @@ export function validateImportRows(params: {
     const warnings: string[] = [];
 
     const origId = mapping.patientId ? (r.raw[mapping.patientId] || '').trim() : '';
-    const fileNumber = mapping.fileNumber ? (r.raw[mapping.fileNumber] || '').trim() : '';
     const patientName = mapping.patientName ? (r.raw[mapping.patientName] || '').trim() : '';
     const rawCategory = mapping.category ? (r.raw[mapping.category] || '').trim() : '';
     const phone1 = mapping.phone1 ? normalizePhoneText(r.raw[mapping.phone1]) : '';
@@ -548,12 +680,12 @@ export function validateImportRows(params: {
       seenFileIds.add(upper);
     }
 
-    // Category mapping check (ONLY Ortho or General)
+    // Category mapping check (Ortho, General, or Aligner)
     const category = normalizeCategory(rawCategory, categoryOverrides);
     if (!rawCategory) {
-      errors.push('Missing category (select Ortho or General)');
+      errors.push('Missing category (select Ortho, General, or Aligner)');
     } else if (!category) {
-      errors.push(`Unknown category "${rawCategory}" — map to Ortho or General`);
+      errors.push(`Unknown category "${rawCategory}" — map to Ortho, General, or Aligner`);
     }
 
     // Status normalization
@@ -609,7 +741,6 @@ export function validateImportRows(params: {
       rowIndex: r.rowIndex,
       originalPatientId: origId,
       resolvedPatientId,
-      fileNumber,
       idWasGenerated,
       patientName,
       rawCategory,
@@ -710,7 +841,6 @@ export function matchesPatientSearch(
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (patient.patientId.toLowerCase().includes(q)) return true;
-  if (patient.fileNumber && patient.fileNumber.toLowerCase().includes(q)) return true;
   if (patient.patientName.toLowerCase().includes(q)) return true;
   if (patient.emailAddress && patient.emailAddress.toLowerCase().includes(q)) return true;
   if (patient.address && patient.address.toLowerCase().includes(q)) return true;
@@ -806,7 +936,6 @@ export function buildPatientsExportMatrix(
     ];
     if (includeMetadataCols) {
       base.push(
-        p.fileNumber || '',
         p.familyId || '',
         p.familyId && familiesById ? familiesById.get(p.familyId.trim().toUpperCase()) || '' : ''
       );

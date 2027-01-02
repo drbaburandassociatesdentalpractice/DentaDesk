@@ -126,6 +126,17 @@ export const CATEGORY_COLORS: Record<PatientCategory, ColorTheme> = {
     softBgClass: 'bg-teal-50',
     borderClass: 'border-teal-200',
   },
+  Aligner: {
+    hex: '#0284c7',
+    softBg: '#f0f9ff',
+    text: '#0369a1',
+    border: '#bae6fd',
+    barClass: 'bg-sky-600',
+    dotClass: 'bg-sky-600',
+    textClass: 'text-sky-700',
+    softBgClass: 'bg-sky-50',
+    borderClass: 'border-sky-200',
+  },
 };
 
 function hashString(input: string): number {

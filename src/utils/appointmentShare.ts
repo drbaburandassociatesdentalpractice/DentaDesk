@@ -68,7 +68,6 @@ export function buildWhatsAppScheduleText(options: ScheduleShareOptions): string
   rows.forEach((appt, idx) => {
     const patient = options.patientsById.get(appt.patientId.trim().toUpperCase());
     const idParts = [appt.patientId];
-    if (patient?.fileNumber) idParts.push(`File #${patient.fileNumber}`);
     const cat = patient?.category ? ` · ${patient.category}` : '';
     lines.push(
       `${idx + 1}. *${formatTime12h(appt.time)}* — ${appt.patientName} (${idParts.join(' / ')}${cat})`
@@ -322,7 +321,6 @@ export function renderScheduleToCanvas(options: ScheduleShareOptions): HTMLCanva
       ctx.fillText(truncateText(ctx, appt.patientName, 405), colPatientX, y + 42);
 
       const idParts = [appt.patientId];
-      if (patient?.fileNumber) idParts.push(`File #${patient.fileNumber}`);
       if (patient?.category) idParts.push(patient.category);
       if (options.includePhones && patient?.phone1) idParts.push(patient.phone1);
 

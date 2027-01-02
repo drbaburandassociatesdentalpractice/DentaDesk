@@ -56,7 +56,6 @@ import {
   getLocalDateString,
 } from '../utils/appointmentLogic';
 import {
-  findDuplicateOldIdNumber,
   generateNextFamilyId,
   generateNextPatientId,
   generateNextTrashId,
@@ -112,8 +111,8 @@ function assertRole(role: UserRole | null, allowed: UserRole[]): asserts role is
 }
 
 function validateCategory(val: unknown): PatientCategory {
-  if (val === 'Ortho' || val === 'General') return val;
-  throw new GoogleApiError(400, 'Category must strictly be "Ortho" or "General".');
+  if (val === 'Ortho' || val === 'General' || val === 'Aligner') return val;
+  throw new GoogleApiError(400, 'Category must strictly be "Ortho", "General", or "Aligner".');
 }
 
 function validatePatientStatus(val: unknown): PatientStatus {
@@ -240,7 +239,6 @@ export const directWorkspaceApi = {
     spreadsheetId: string,
     payload: {
       patientId?: string;
-      fileNumber?: string;
       familyId?: string;
       patientName: string;
       category: PatientCategory;
@@ -272,22 +270,10 @@ export const directWorkspaceApi = {
       if (dup) throw new GoogleApiError(409, `Patient ID "${requestedId}" already exists.`);
     }
 
-    const fileNumber = String(payload.fileNumber || '').trim() || undefined;
-    if (fileNumber) {
-      const dupOld = findDuplicateOldIdNumber(data.patients, fileNumber);
-      if (dupOld) {
-        throw new GoogleApiError(
-          409,
-          `This ID already available (${dupOld.patientName} — ${dupOld.patientId}).`
-        );
-      }
-    }
-
     const patientId = requestedId || generateNextPatientId(data.patients.map((p) => p.patientId));
     const today = getLocalDateString(new Date(), data.settings.timeZone);
     const patient: Patient = {
       patientId,
-      fileNumber,
       familyId: String(payload.familyId || '').trim() || undefined,
       patientName,
       category,
@@ -325,23 +311,8 @@ export const directWorkspaceApi = {
     const patientName = String(payload.patientName ?? existing.patientName).trim();
     if (!patientName) throw new GoogleApiError(400, 'Patient name is required.');
 
-    const nextFileNumber =
-      payload.fileNumber !== undefined
-        ? String(payload.fileNumber || '').trim() || undefined
-        : existing.fileNumber;
-    if (nextFileNumber) {
-      const dupOld = findDuplicateOldIdNumber(data.patients, nextFileNumber, existing.patientId);
-      if (dupOld) {
-        throw new GoogleApiError(
-          409,
-          `This ID already available (${dupOld.patientName} — ${dupOld.patientId}).`
-        );
-      }
-    }
-
     const updated: Patient = {
       ...existing,
-      fileNumber: nextFileNumber,
       familyId:
         payload.familyId !== undefined
           ? String(payload.familyId || '').trim() || undefined
@@ -369,7 +340,7 @@ export const directWorkspaceApi = {
 
     const updatedList = [...data.patients];
     updatedList[idx] = updated;
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', updatedList.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'M', updatedList.map(patientToRow));
     return { patient: updated };
   },
 
@@ -399,7 +370,7 @@ export const directWorkspaceApi = {
       itemType: 'patient',
       originalId: target.patientId,
       title: `${target.patientName} (${target.patientId})`,
-      summary: `${target.category} • ${target.status}${target.fileNumber ? ` • Old ID #${target.fileNumber}` : ''} • ${archivedAppts.length} appt(s), ${archivedNotes.length} note(s)`,
+      summary: `${target.category} • ${target.status} • ${archivedAppts.length} appt(s), ${archivedNotes.length} note(s)`,
       payloadJson: JSON.stringify({
         patient: target,
         appointments: archivedAppts,
@@ -416,7 +387,7 @@ export const directWorkspaceApi = {
     const remainingPatients = data.patients.filter(
       (p) => p.patientId.trim().toUpperCase() !== targetId
     );
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', remainingPatients.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'M', remainingPatients.map(patientToRow));
 
     if (deleteAppointments && archivedAppts.length > 0) {
       const remainingAppts = data.appointments.filter(
@@ -543,7 +514,6 @@ export const directWorkspaceApi = {
     spreadsheetId: string,
     records: Array<{
       patientId: string;
-      fileNumber?: string;
       patientName: string;
       category: PatientCategory;
       phone1: string;
@@ -598,10 +568,6 @@ export const directWorkspaceApi = {
           const prev = working[idx];
           working[idx] = {
             ...prev,
-            fileNumber:
-              rec.fileNumber !== undefined
-                ? String(rec.fileNumber || '').trim() || prev.fileNumber
-                : prev.fileNumber,
             patientName: name,
             category,
             phone1: normalizePhoneText(rec.phone1),
@@ -626,7 +592,6 @@ export const directWorkspaceApi = {
       } else {
         const newPatient: Patient = {
           patientId: pid,
-          fileNumber: String(rec.fileNumber || '').trim() || undefined,
           patientName: name,
           category,
           phone1: normalizePhoneText(rec.phone1),
@@ -647,7 +612,7 @@ export const directWorkspaceApi = {
     }
 
     if (updatedCount > 0) {
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', working.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'M', working.map(patientToRow));
     } else if (toAppend.length > 0) {
       await appendRows(token, id, SHEET_TABS.PATIENTS, toAppend.map(patientToRow));
     }
@@ -1391,7 +1356,7 @@ export const directWorkspaceApi = {
       updatedPatients = data.patients.map((p) =>
         set.has(p.patientId.trim().toUpperCase()) ? { ...p, familyId: family.familyId } : p
       );
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', updatedPatients.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'M', updatedPatients.map(patientToRow));
     }
 
     return { family, patients: updatedPatients };
@@ -1468,7 +1433,7 @@ export const directWorkspaceApi = {
       updatedPatients = data.patients.map((p) =>
         (p.familyId || '').trim().toUpperCase() === targetId ? { ...p, familyId: undefined } : p
       );
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', updatedPatients.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'M', updatedPatients.map(patientToRow));
     }
 
     return { deletedFamilyId: target.familyId, trashItem, patients: updatedPatients };
@@ -1498,7 +1463,7 @@ export const directWorkspaceApi = {
     };
     const list = [...data.patients];
     list[idx] = updated;
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', list.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'M', list.map(patientToRow));
     return { patient: updated };
   },
 
@@ -1521,7 +1486,7 @@ export const directWorkspaceApi = {
     };
     const list = [...data.patients];
     list[idx] = updated;
-    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', list.map(patientToRow));
+    await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'M', list.map(patientToRow));
     return { patient: updated };
   },
 
@@ -1641,7 +1606,7 @@ export const directWorkspaceApi = {
         const nextPatients = data.patients.map((p) =>
           set.has(p.patientId.trim().toUpperCase()) && !p.familyId ? { ...p, familyId: family.familyId } : p
         );
-        await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', nextPatients.map(patientToRow));
+        await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'M', nextPatients.map(patientToRow));
       }
     }
 
@@ -1707,7 +1672,6 @@ export const directWorkspaceApi = {
         seenIds.add(key);
         return {
           patientId,
-          fileNumber: String(r?.fileNumber || '').trim() || undefined,
           familyId: String(r?.familyId || '').trim() || undefined,
           patientName,
           category: validateCategory(r?.category || 'General'),
@@ -1722,7 +1686,7 @@ export const directWorkspaceApi = {
           updatedDate: getLocalDateString(new Date(), data.settings.timeZone),
         };
       });
-      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'N', clean.map(patientToRow));
+      await replaceTabRows(token, id, SHEET_TABS.PATIENTS, 'M', clean.map(patientToRow));
       return { tabName, count: clean.length, patients: clean };
     }
 

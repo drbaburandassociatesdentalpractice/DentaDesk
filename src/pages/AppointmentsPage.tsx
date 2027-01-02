@@ -185,6 +185,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
   const weekDates = useMemo(() => getWeekDates(anchorDate), [anchorDate]);
   const orthoTheme = getCategoryColor('Ortho');
   const generalTheme = getCategoryColor('General');
+  const alignerTheme = getCategoryColor('Aligner');
 
   return (
     <div className="space-y-5">
@@ -319,6 +320,18 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
             <span className={`h-2 w-2 rounded-full ${generalTheme.dotClass}`} />
             General
           </button>
+          <button
+            type="button"
+            onClick={() => setCategoryFilter(categoryFilter === 'Aligner' ? 'All' : 'Aligner')}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium transition-colors ${
+              categoryFilter === 'Aligner'
+                ? `${alignerTheme.softBgClass} ${alignerTheme.borderClass} ${alignerTheme.textClass} font-semibold`
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span className={`h-2 w-2 rounded-full ${alignerTheme.dotClass}`} />
+            Aligner
+          </button>
         </div>
       </div>
 
@@ -330,7 +343,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
             type="search"
             value={patientSearch}
             onChange={(e) => setPatientSearch(e.target.value)}
-            placeholder="Filter by ID, Old ID, name, or phone..."
+            placeholder="Filter by ID, name, or phone..."
             aria-label="Filter appointments by patient"
             className="w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-sm text-slate-900"
           />
@@ -357,6 +370,7 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
           <option value="All">All Categories</option>
           <option value="Ortho">Ortho</option>
           <option value="General">General</option>
+          <option value="Aligner">Aligner</option>
         </select>
         {tab !== 'calendar' && (
           <input
@@ -748,9 +762,6 @@ export const AppointmentsPage: React.FC<AppointmentsPageProps> = ({
                           </button>
                           <div className="text-xs font-mono text-slate-500 whitespace-nowrap">
                             {a.patientId}
-                            {patient?.fileNumber && (
-                              <span className="text-slate-400"> · Old ID #{patient.fileNumber}</span>
-                            )}
                           </div>
                           {a.notes && (
                             <p className="mt-0.5 max-w-[260px] truncate text-xs text-slate-500">
