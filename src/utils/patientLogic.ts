@@ -31,6 +31,7 @@ export const PATIENT_EXCEL_HEADERS = [
 
 export const PATIENT_FULL_HEADERS = [
   ...PATIENT_EXCEL_HEADERS,
+  'DOB',
   'Family ID',
 ] as const;
 
@@ -142,6 +143,15 @@ export const IMPORT_FIELD_ALIASES: Record<ImportFieldKey, string[]> = {
     'location',
     'city',
   ],
+  dob: [
+    'dob',
+    'date of birth',
+    'birth date',
+    'birthdate',
+    'birthday',
+    'd o b',
+    'born',
+  ],
 };
 
 function normalizeHeader(h: string): string {
@@ -166,6 +176,7 @@ export function autoMapImportHeaders(headers: string[]): ImportColumnMapping {
     addedDate: '',
     updatedDate: '',
     address: '',
+    dob: '',
   };
   const used = new Set<string>();
   const normalizedPairs = headers.map((raw) => ({ raw, norm: normalizeHeader(raw) }));
@@ -232,6 +243,127 @@ export function isValidPhoneFormat(phone: string): boolean {
 export function isValidEmailFormat(email: string): boolean {
   if (!email) return true; // email is optional
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+function isValidYmd(year: number, month: number, day: number): boolean {
+  if (year < 1900 || year > 2100) return false;
+  if (month < 1 || month > 12) return false;
+  if (day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
+
+function formatYmd(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Normalizes a DOB string (YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY, MM/DD/YYYY when unambiguous,
+ * or text dates like "15 Mar 1998") to YYYY-MM-DD. Returns '' for blank/invalid inputs.
+ */
+export function normalizeDobText(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  const trimmed = String(raw).trim();
+  if (!trimmed) return '';
+
+  // YYYY-MM-DD or YYYY/MM/DD
+  let m = trimmed.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    return isValidYmd(y, mo, d) ? formatYmd(y, mo, d) : '';
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY (also handles MM/DD/YYYY when second number > 12)
+  m = trimmed.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    const y = Number(m[3]);
+    if (b > 12 && a <= 12) {
+      return isValidYmd(y, a, b) ? formatYmd(y, a, b) : '';
+    }
+    return isValidYmd(y, b, a) ? formatYmd(y, b, a) : '';
+  }
+
+  // ISO timestamp prefix like 1995-03-15T00:00:00.000Z
+  m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T/);
+  if (m) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    return isValidYmd(y, mo, d) ? formatYmd(y, mo, d) : '';
+  }
+
+  // Fallback textual dates (e.g. "15 Mar 1998", "Mar 15, 1998")
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const mo = parsed.getMonth() + 1;
+    const d = parsed.getDate();
+    if (isValidYmd(y, mo, d)) {
+      return formatYmd(y, mo, d);
+    }
+  }
+
+  return '';
+}
+
+function parseReferenceYmd(referenceDate?: Date | string): { year: number; month: number; day: number } {
+  if (typeof referenceDate === 'string') {
+    const norm = normalizeDobText(referenceDate);
+    if (norm) {
+      const [y, m, d] = norm.split('-').map(Number);
+      return { year: y, month: m, day: d };
+    }
+  }
+  const ref = referenceDate instanceof Date ? referenceDate : new Date();
+  return {
+    year: ref.getFullYear(),
+    month: ref.getMonth() + 1,
+    day: ref.getDate(),
+  };
+}
+
+/**
+ * Calculates age in completed years from DOB (returns null if blank, invalid, or in the future).
+ */
+export function calculateAgeFromDob(dob: string, referenceDate?: Date | string): number | null {
+  const normalized = normalizeDobText(dob);
+  if (!normalized) return null;
+  const [by, bm, bd] = normalized.split('-').map(Number);
+  const ref = parseReferenceYmd(referenceDate);
+
+  let age = ref.year - by;
+  if (ref.month < bm || (ref.month === bm && ref.day < bd)) {
+    age -= 1;
+  }
+  if (age < 0 || age > 130) return null;
+  return age;
+}
+
+/**
+ * Returns a concise human-readable age label (e.g. "28 yrs", "1 yr", "6 mos", or "" if unavailable).
+ */
+export function formatAgeFromDob(dob: string, referenceDate?: Date | string): string {
+  const normalized = normalizeDobText(dob);
+  if (!normalized) return '';
+  const years = calculateAgeFromDob(normalized, referenceDate);
+  if (years === null) return '';
+  if (years === 0) {
+    const [by, bm, bd] = normalized.split('-').map(Number);
+    const ref = parseReferenceYmd(referenceDate);
+    let months = (ref.year - by) * 12 + (ref.month - bm);
+    if (ref.day < bd) months -= 1;
+    if (months <= 0) return '< 1 mo';
+    return months === 1 ? '1 mo' : `${months} mos`;
+  }
+  return years === 1 ? '1 yr' : `${years} yrs`;
 }
 
 export function normalizeCategory(
@@ -310,14 +442,24 @@ export function extractPatientIdParts(
   };
 }
 
+function canonicalSortPrefix(prefix: string): string {
+  const upper = prefix.toUpperCase();
+  if (upper === 'PAT-' || upper === 'PAT_' || upper === 'PAT ' || upper === 'PAT') {
+    return 'PAT';
+  }
+  return upper;
+}
+
 export function comparePatientIds(a: string, b: string): number {
   const pa = extractPatientIdParts(a);
   const pb = extractPatientIdParts(b);
   if (pa && pb) {
-    if (pa.prefix === pb.prefix) {
+    const ca = canonicalSortPrefix(pa.prefix);
+    const cb = canonicalSortPrefix(pb.prefix);
+    if (ca === cb) {
       if (pa.num !== pb.num) return pa.num - pb.num;
     } else {
-      const pCmp = pa.prefix.localeCompare(pb.prefix, undefined, {
+      const pCmp = ca.localeCompare(cb, undefined, {
         numeric: true,
         sensitivity: 'base',
       });
@@ -404,8 +546,7 @@ export function findMissingPatientIds(
   const maxNumber = sortedNums[sortedNums.length - 1];
   const rangeStart = minNumber <= 50 ? 1 : minNumber;
 
-  const padWidth =
-    prefix === '' && dominant.hasUnpadded ? 0 : dominant.maxDigitLen;
+  const padWidth = dominant.hasUnpadded ? 0 : dominant.maxDigitLen;
 
   let totalMissing = 0;
   const missingNumbers: number[] = [];
@@ -452,31 +593,96 @@ export function findMissingPatientIds(
   };
 }
 
+/**
+ * Ensures any imported numeric/patient ID has "PAT" before the number.
+ * - "42" -> "PAT42"
+ * - "0042" -> "PAT0042"
+ * - "pat12" -> "PAT12"
+ * - "PAT-0042" -> "PAT-0042"
+ * - "REG-0005" -> "PAT0005"
+ * - Non-numeric text without digits is returned trimmed/uppercase.
+ */
+export function normalizeImportedPatientId(rawId: string): string {
+  const trimmed = String(rawId || '').trim();
+  if (!trimmed) return '';
+
+  // Pure numeric ID -> put PAT directly before the number
+  if (/^\d+$/.test(trimmed)) {
+    return `PAT${trimmed}`;
+  }
+
+  // Already starts with PAT (optional separator -, _, space) + digits
+  const patMatch = trimmed.match(/^PAT([-_\s]?)(\d+)$/i);
+  if (patMatch) {
+    const sep = patMatch[1] === '-' ? '-' : '';
+    return `PAT${sep}${patMatch[2]}`;
+  }
+
+  // Any other prefix + trailing digits -> replace prefix with PAT before number
+  const otherNumMatch = trimmed.match(/^(.*?)(\d+)$/);
+  if (otherNumMatch) {
+    return `PAT${otherNumMatch[2]}`;
+  }
+
+  return trimmed.toUpperCase();
+}
+
 export function extractPatientNumericSuffix(patientId: string): number {
-  const match = patientId.trim().match(/^PAT-(\d+)$/i);
-  if (!match) return 0;
-  return parseInt(match[1], 10) || 0;
+  const trimmed = (patientId || '').trim();
+  const patMatch = trimmed.match(/^PAT[-_\s]?(\d+)$/i);
+  if (patMatch) return parseInt(patMatch[1], 10) || 0;
+  if (/^\d+$/.test(trimmed)) return parseInt(trimmed, 10) || 0;
+  return 0;
 }
 
-export function formatPatientId(num: number): string {
-  return `PAT-${String(num).padStart(4, '0')}`;
+export function formatPatientId(num: number, prefix = 'PAT', padWidth = 0): string {
+  const numStr = padWidth > 0 ? String(num).padStart(padWidth, '0') : String(num);
+  return `${prefix}${numStr}`;
 }
 
+/**
+ * Generates the next unique patient ID continuing from the highest existing
+ * PAT / numeric series (preserving the prefix/padding style of the highest ID).
+ * Never backfills gaps.
+ */
 export function generateNextPatientId(existingIds: Iterable<string>): string {
   let maxNum = 0;
+  let bestPrefix = 'PAT-';
+  let bestPadWidth = 4;
   const used = new Set<string>();
+
   for (const id of existingIds) {
-    const trimmed = id.trim();
+    const trimmed = String(id || '').trim();
     if (!trimmed) continue;
     used.add(trimmed.toUpperCase());
-    const n = extractPatientNumericSuffix(trimmed);
-    if (n > maxNum) maxNum = n;
+
+    const patMatch = trimmed.match(/^PAT([-_\s]?)(\d+)$/i);
+    if (patMatch) {
+      const digits = patMatch[2];
+      const n = parseInt(digits, 10) || 0;
+      if (n > maxNum) {
+        maxNum = n;
+        bestPrefix = patMatch[1] === '-' ? 'PAT-' : 'PAT';
+        bestPadWidth = digits.length > 1 && digits.startsWith('0') ? digits.length : 0;
+      }
+      continue;
+    }
+
+    if (/^\d+$/.test(trimmed)) {
+      const n = parseInt(trimmed, 10) || 0;
+      if (n > maxNum) {
+        maxNum = n;
+        bestPrefix = 'PAT';
+        bestPadWidth = trimmed.length > 1 && trimmed.startsWith('0') ? trimmed.length : 0;
+      }
+    }
   }
+
   let candidate = maxNum + 1;
-  while (used.has(formatPatientId(candidate).toUpperCase())) {
+  while (used.has(formatPatientId(candidate, bestPrefix, bestPadWidth).toUpperCase())) {
     candidate += 1;
   }
-  return formatPatientId(candidate);
+  return formatPatientId(candidate, bestPrefix, bestPadWidth);
 }
 
 export function generateNextFamilyId(existingIds: Iterable<string>): string {
@@ -619,12 +825,13 @@ export function validateImportRows(params: {
     }
   }
 
-  // First collect all explicitly provided IDs in the file so auto-generated IDs never collide with them
+  // First collect all explicitly provided IDs (normalized with PAT prefix) so auto-generated IDs never collide with them
   const fileIdCounts = new Map<string, number>();
   for (const r of rawRows) {
-    const idVal = mapping.patientId ? (r.raw[mapping.patientId] || '').trim() : '';
-    if (idVal) {
-      const upper = idVal.toUpperCase();
+    const rawIdVal = mapping.patientId ? (r.raw[mapping.patientId] || '').trim() : '';
+    if (rawIdVal) {
+      const normalized = normalizeImportedPatientId(rawIdVal);
+      const upper = normalized.toUpperCase();
       allReservedIds.add(upper);
       fileIdCounts.set(upper, (fileIdCounts.get(upper) || 0) + 1);
     }
@@ -647,6 +854,8 @@ export function validateImportRows(params: {
       ? normalizePhoneText(r.raw[mapping.additionalPhones])
       : '';
     const emailAddress = mapping.emailAddress ? (r.raw[mapping.emailAddress] || '').trim() : '';
+    const rawDob = mapping.dob ? (r.raw[mapping.dob] || '').trim() : '';
+    const dob = normalizeDobText(rawDob);
     const address = mapping.address ? (r.raw[mapping.address] || '').trim() : '';
     const addedDate = mapping.addedDate ? (r.raw[mapping.addedDate] || '').trim() : '';
     const updatedDate = mapping.updatedDate ? (r.raw[mapping.updatedDate] || '').trim() : '';
@@ -657,9 +866,14 @@ export function validateImportRows(params: {
       errors.push('Missing patient name');
     }
 
-    // ID handling: preserve valid existing IDs; generate only when missing
-    let resolvedPatientId = origId;
+    if (rawDob && !dob) {
+      warnings.push(`Could not parse DOB "${rawDob}" — left blank`);
+    }
+
+    // ID handling: always prefix imported numeric IDs with PAT; generate continuing series when missing
+    let resolvedPatientId = '';
     let idWasGenerated = false;
+    let idWasPrefixed = false;
     let isDuplicateId = false;
     let isDuplicateInFile = false;
 
@@ -669,13 +883,17 @@ export function validateImportRows(params: {
       idWasGenerated = true;
       warnings.push('Missing ID — auto-generated ' + resolvedPatientId);
     } else {
-      const upper = origId.toUpperCase();
+      resolvedPatientId = normalizeImportedPatientId(origId);
+      if (resolvedPatientId.toUpperCase() !== origId.toUpperCase()) {
+        idWasPrefixed = true;
+      }
+      const upper = resolvedPatientId.toUpperCase();
       if (existingById.has(upper)) {
         isDuplicateId = true;
       }
       if (seenFileIds.has(upper)) {
         isDuplicateInFile = true;
-        errors.push(`Duplicate Patient ID "${origId}" appears multiple times in file`);
+        errors.push(`Duplicate Patient ID "${resolvedPatientId}" appears multiple times in file`);
       }
       seenFileIds.add(upper);
     }
@@ -742,6 +960,7 @@ export function validateImportRows(params: {
       originalPatientId: origId,
       resolvedPatientId,
       idWasGenerated,
+      idWasPrefixed,
       patientName,
       rawCategory,
       category,
@@ -750,6 +969,7 @@ export function validateImportRows(params: {
       phone3,
       additionalPhones,
       emailAddress,
+      dob,
       address,
       addedDate,
       updatedDate,
@@ -878,6 +1098,7 @@ export function buildErrorReportCsv(rows: ValidatedImportRow[]): string {
     'Added Date',
     'Updated Date',
     'Address',
+    'DOB',
     'Issue',
   ];
   const lines = [headers.map(escapeCsvCell).join(',')];
@@ -901,6 +1122,7 @@ export function buildErrorReportCsv(rows: ValidatedImportRow[]): string {
         r.addedDate,
         r.updatedDate,
         r.address,
+        r.dob,
         issue,
       ]
         .map(escapeCsvCell)
@@ -916,8 +1138,8 @@ export function buildPatientsExportMatrix(
   includeMetadataCols = true
 ): string[][] {
   const headers: string[] = includeMetadataCols
-    ? [...PATIENT_FULL_HEADERS, 'Family Name']
-    : [...PATIENT_EXCEL_HEADERS];
+    ? [...PATIENT_FULL_HEADERS, 'Age', 'Family Name']
+    : [...PATIENT_EXCEL_HEADERS, 'DOB'];
   const rows: string[][] = [headers];
   for (const p of patients) {
     const base = [
@@ -933,10 +1155,12 @@ export function buildPatientsExportMatrix(
       p.addedDate,
       p.updatedDate,
       p.address || '',
+      p.dob || '',
     ];
     if (includeMetadataCols) {
       base.push(
         p.familyId || '',
+        p.dob ? formatAgeFromDob(p.dob) : '',
         p.familyId && familiesById ? familiesById.get(p.familyId.trim().toUpperCase()) || '' : ''
       );
     }
@@ -947,9 +1171,9 @@ export function buildPatientsExportMatrix(
 
 export function buildPatientsTemplateMatrix(todayStr: string): string[][] {
   return [
-    [...PATIENT_EXCEL_HEADERS],
+    [...PATIENT_EXCEL_HEADERS, 'DOB'],
     [
-      'PAT-0001',
+      'PAT1',
       'Sample Patient Name',
       'General',
       'Active',
@@ -961,6 +1185,7 @@ export function buildPatientsTemplateMatrix(todayStr: string): string[][] {
       todayStr,
       todayStr,
       'Street 1, Model Town, Lahore',
+      '1995-05-15',
     ],
   ];
 }

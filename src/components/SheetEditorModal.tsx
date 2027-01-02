@@ -20,7 +20,7 @@ import type {
   PatientStatus,
   UserRole,
 } from '../types';
-import { generateNextPatientId } from '../utils/patientLogic';
+import { formatAgeFromDob, generateNextPatientId } from '../utils/patientLogic';
 import { generateNextAppointmentId, generateNextDoctorId } from '../utils/appointmentLogic';
 
 export type EditableSheetTab = 'PATIENTS' | 'DOCTORS' | 'APPOINTMENTS';
@@ -140,6 +140,7 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
           phone3: '',
           additionalPhones: '',
           emailAddress: '',
+          dob: '',
           address: '',
           status: 'Active',
           addedDate: today,
@@ -371,6 +372,8 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
                   <th className="border-b border-r border-slate-200 px-2.5 py-2 min-w-[180px]">
                     Address
                   </th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-36">DOB</th>
+                  <th className="border-b border-r border-slate-200 px-2.5 py-2 w-20">Age</th>
                   <th className="border-b border-r border-slate-200 px-2.5 py-2 w-32">Family ID</th>
                   {canEditCurrentTab && (
                     <th className="border-b border-slate-200 px-2 py-2 w-12 text-center">Del</th>
@@ -493,6 +496,18 @@ export const SheetEditorModal: React.FC<SheetEditorModalProps> = ({
                         placeholder="—"
                         className="w-full bg-transparent px-2.5 py-2 text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
                       />
+                    </td>
+                    <td className="border-b border-r border-slate-100 p-0">
+                      <input
+                        disabled={!canEditCurrentTab}
+                        type="date"
+                        value={row.dob || ''}
+                        onChange={(e) => updatePatientCell(idx, 'dob', e.target.value)}
+                        className="w-full bg-transparent px-2 py-2 font-mono text-xs text-slate-800 focus:bg-blue-50 focus:outline-none disabled:opacity-70"
+                      />
+                    </td>
+                    <td className="border-b border-r border-slate-100 px-2.5 py-2 text-xs font-semibold tabular-nums text-slate-600 whitespace-nowrap bg-slate-50/50">
+                      {row.dob ? formatAgeFromDob(row.dob) || '—' : '—'}
                     </td>
                     <td className="border-b border-r border-slate-100 p-0">
                       <select

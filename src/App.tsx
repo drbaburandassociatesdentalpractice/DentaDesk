@@ -530,6 +530,7 @@ export default function App() {
     phone3: string;
     additionalPhones: string;
     emailAddress?: string;
+    dob?: string;
     address?: string;
     status: PatientStatus;
   }) => {

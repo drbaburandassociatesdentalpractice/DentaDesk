@@ -3,6 +3,7 @@ import { AlertCircle, Users, X } from 'lucide-react';
 import type { Family, Patient, PatientCategory, PatientStatus, TrashRecord } from '../types';
 import {
   findDuplicatePatientId,
+  formatAgeFromDob,
   PATIENT_CATEGORIES,
   PATIENT_STATUSES,
 } from '../utils/patientLogic';
@@ -26,6 +27,7 @@ interface PatientFormModalProps {
     phone3: string;
     additionalPhones: string;
     emailAddress: string;
+    dob: string;
     address: string;
     status: PatientStatus;
   }) => Promise<void>;
@@ -51,6 +53,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
   const [phone3, setPhone3] = useState('');
   const [additionalPhones, setAdditionalPhones] = useState('');
   const [emailAddress, setEmailAddress] = useState('');
+  const [dob, setDob] = useState('');
   const [address, setAddress] = useState('');
   const [status, setStatus] = useState<PatientStatus>('Active');
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +71,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
       setPhone3(editingPatient.phone3);
       setAdditionalPhones(editingPatient.additionalPhones);
       setEmailAddress(editingPatient.emailAddress || '');
+      setDob(editingPatient.dob || '');
       setAddress(editingPatient.address || '');
       setStatus(editingPatient.status);
     } else {
@@ -80,6 +84,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
       setPhone3('');
       setAdditionalPhones('');
       setEmailAddress('');
+      setDob('');
       setAddress('');
       setStatus('Active');
     }
@@ -145,6 +150,7 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
         phone3: phone3.trim(),
         additionalPhones: additionalPhones.trim(),
         emailAddress: emailAddress.trim(),
+        dob: dob.trim(),
         address: address.trim(),
         status,
       });
@@ -364,6 +370,34 @@ export const PatientFormModal: React.FC<PatientFormModalProps> = ({
                 placeholder="Optional"
                 className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900"
               />
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="pf-dob" className="block text-sm font-medium text-slate-700">
+                Date of Birth <span className="text-slate-400 font-normal">(Optional)</span>
+              </label>
+              <input
+                id="pf-dob"
+                type="date"
+                value={dob}
+                onChange={(e) => setDob(e.target.value)}
+                max={new Date().toISOString().slice(0, 10)}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums text-slate-900"
+              />
+            </div>
+
+            <div>
+              <span className="block text-sm font-medium text-slate-700">
+                Age <span className="text-slate-400 font-normal">(Auto-calculated)</span>
+              </span>
+              <div
+                aria-live="polite"
+                className="mt-1.5 flex h-[38px] items-center rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm font-semibold tabular-nums text-slate-800"
+              >
+                {dob ? formatAgeFromDob(dob) || 'Invalid date' : '—'}
+              </div>
             </div>
           </div>
 

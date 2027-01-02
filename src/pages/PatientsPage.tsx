@@ -30,6 +30,7 @@ import {
   buildPatientsExportMatrix,
   comparePatientIds,
   findMissingPatientIds,
+  formatAgeFromDob,
   matchesPatientSearch,
 } from '../utils/patientLogic';
 import {
@@ -240,7 +241,9 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
       { wch: 13 },
       { wch: 13 },
       { wch: 30 },
+      { wch: 13 },
       { wch: 12 },
+      { wch: 10 },
       { wch: 18 },
     ];
     const wb = XLSX.utils.book_new();
@@ -638,6 +641,7 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
                     </button>
                   </th>
                   <th className="px-4 py-3">Phone</th>
+                  <th className="px-4 py-3">DOB / Age</th>
                   <th className="px-4 py-3">
                     <button
                       type="button"
@@ -710,6 +714,18 @@ export const PatientsPage: React.FC<PatientsPageProps> = ({
                           <div className="text-slate-400">
                             {[p.phone2, p.phone3].filter(Boolean).join(', ')}
                           </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-xs tabular-nums text-slate-700 whitespace-nowrap">
+                        {p.dob ? (
+                          <div>
+                            <div className="font-medium text-slate-800">
+                              {formatAgeFromDob(p.dob) || '—'}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500">{p.dob}</div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
                         )}
                       </td>
                       <td className="px-4 py-3 text-xs whitespace-nowrap tabular-nums">

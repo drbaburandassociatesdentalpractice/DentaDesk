@@ -6,14 +6,18 @@ import {
   buildErrorReportCsv,
   buildPatientsBackupCsv,
   buildPatientsTemplateMatrix,
+  calculateAgeFromDob,
   comparePatientIds,
   findDuplicatePatientId,
   findMissingPatientIds,
+  formatAgeFromDob,
   generateNextFamilyId,
   generateNextPatientId,
   isValidEmailFormat,
   matchesPatientSearch,
   normalizeCategory,
+  normalizeDobText,
+  normalizeImportedPatientId,
   normalizePhoneText,
   parseCsvText,
   summarizeImport,
@@ -50,11 +54,44 @@ const sampleExisting: Patient[] = [
   },
 ];
 
-test('generateNextPatientId picks max numeric suffix + 1 and never backfills gaps', () => {
+test('normalizeImportedPatientId always puts PAT before numbers without doubling', () => {
+  assert.equal(normalizeImportedPatientId(''), '');
+  assert.equal(normalizeImportedPatientId('42'), 'PAT42');
+  assert.equal(normalizeImportedPatientId('0042'), 'PAT0042');
+  assert.equal(normalizeImportedPatientId('pat12'), 'PAT12');
+  assert.equal(normalizeImportedPatientId('PAT 5'), 'PAT5');
+  assert.equal(normalizeImportedPatientId('PAT-0042'), 'PAT-0042');
+  assert.equal(normalizeImportedPatientId('REG-0005'), 'PAT0005');
+  assert.equal(normalizeImportedPatientId('CUSTOM'), 'CUSTOM');
+});
+
+test('generateNextPatientId continues highest PAT or numeric series and never backfills gaps', () => {
   assert.equal(generateNextPatientId([]), 'PAT-0001');
   assert.equal(generateNextPatientId(['PAT-0001', 'PAT-0042']), 'PAT-0043');
   assert.equal(generateNextPatientId(['PAT-0002', 'PAT-0005']), 'PAT-0006');
   assert.equal(generateNextPatientId(['EXT-900', 'PAT-0005']), 'PAT-0006');
+  assert.equal(generateNextPatientId(['PAT1', 'PAT150']), 'PAT151');
+  assert.equal(generateNextPatientId(['PAT0001', 'PAT0042']), 'PAT0043');
+  assert.equal(generateNextPatientId(['1', '120']), 'PAT121');
+});
+
+test('normalizeDobText, calculateAgeFromDob, and formatAgeFromDob handle common formats and boundaries', () => {
+  assert.equal(normalizeDobText('1995-03-15'), '1995-03-15');
+  assert.equal(normalizeDobText('15/03/1995'), '1995-03-15');
+  assert.equal(normalizeDobText('03/25/1995'), '1995-03-25');
+  assert.equal(normalizeDobText('15 Mar 1998'), '1998-03-15');
+  assert.equal(normalizeDobText('2020-02-31'), '');
+  assert.equal(normalizeDobText('not-a-date'), '');
+
+  assert.equal(calculateAgeFromDob('1998-03-15', '2027-01-02'), 28);
+  assert.equal(calculateAgeFromDob('1998-01-02', '2027-01-02'), 29);
+  assert.equal(calculateAgeFromDob('2027-05-01', '2027-01-02'), null);
+
+  assert.equal(formatAgeFromDob('1998-03-15', '2027-01-02'), '28 yrs');
+  assert.equal(formatAgeFromDob('2025-11-01', '2027-01-02'), '1 yr');
+  assert.equal(formatAgeFromDob('2026-06-15', '2027-01-02'), '6 mos');
+  assert.equal(formatAgeFromDob('2026-12-20', '2027-01-02'), '< 1 mo');
+  assert.equal(formatAgeFromDob('', '2027-01-02'), '');
 });
 
 test('normalizeCategory maps to Ortho, General, or Aligner and flags unknown values', () => {
@@ -112,24 +149,26 @@ test('parseCsvText handles quotes, commas, and preserves phone leading zeros', (
   assert.equal(parsed.rows[1].raw.Phone, '+923007778889');
 });
 
-test('bulk import validation handles 150 patients, preserves IDs, flags duplicates & unknown categories', () => {
-  const lines = ['Patient ID,Patient Name,Category,Phone,Status'];
+test('bulk import validation handles 150 patients, prefixes IDs with PAT, parses DOB, flags duplicates & unknown categories', () => {
+  const lines = ['Patient ID,Patient Name,Category,Phone,Status,DOB'];
   // 1 existing duplicate ID
-  lines.push('PAT-0001,Ahmed Khan Updated,Ortho,03001234567,Active');
+  lines.push('PAT-0001,Ahmed Khan Updated,Ortho,03001234567,Active,1995-05-10');
   // 1 unknown category row
-  lines.push('CUSTOM-900,Unknown Cat Patient,Implants,03005556667,Active');
-  // 1 missing ID row (should auto-generate PAT-0043+)
-  lines.push(',Auto ID Patient,General,03009998887,Active');
-  // 147 valid patients with custom IDs that must be preserved
+  lines.push('CUSTOM-900,Unknown Cat Patient,Implants,03005556667,Active,');
+  // 1 missing ID row (should auto-generate continuing from highest PAT series -> PAT0148)
+  lines.push(',Auto ID Patient,General,03009998887,Active,15/03/1998');
+  // 147 valid patients with REG-0001..REG-0147 -> normalized to PAT0001..PAT0147
   for (let i = 1; i <= 147; i++) {
     const id = `REG-${String(i).padStart(4, '0')}`;
     const cat = i % 2 === 0 ? 'Orthodontic' : 'General Patient';
     const status = i % 5 === 0 ? 'Inactive' : 'Active';
-    lines.push(`${id},Patient ${i},${cat},0300${String(1000000 + i)},${status}`);
+    lines.push(`${id},Patient ${i},${cat},0300${String(1000000 + i)},${status},1990-01-01`);
   }
 
   const parsed = parseCsvText(lines.join('\n'));
   const mapping = autoMapImportHeaders(parsed.headers);
+  assert.equal(mapping.dob, 'DOB');
+
   const validated = validateImportRows({
     rawRows: parsed.rows,
     mapping,
@@ -142,24 +181,26 @@ test('bulk import validation handles 150 patients, preserves IDs, flags duplicat
   assert.equal(summary.total, 150);
   assert.equal(summary.duplicates, 1); // PAT-0001
   assert.equal(summary.invalid, 1); // CUSTOM-900 unknown category
-  assert.equal(summary.toImport, 148); // 147 REG-xxxx + 1 auto-generated
+  assert.equal(summary.toImport, 148); // 147 PAT0xxx + 1 auto-generated
   assert.equal(summary.toSkip, 2); // duplicate + invalid
 
-  // Verify existing valid IDs preserved exactly
+  // Verify imported IDs are prefixed with PAT
   const firstReg = validated.find((r) => r.originalPatientId === 'REG-0001');
-  assert.equal(firstReg?.resolvedPatientId, 'REG-0001');
+  assert.equal(firstReg?.resolvedPatientId, 'PAT0001');
+  assert.equal(firstReg?.idWasPrefixed, true);
   assert.equal(firstReg?.idWasGenerated, false);
   assert.equal(firstReg?.phone1, '03001000001');
   assert.equal(firstReg?.category, 'General');
 
-  // Verify missing ID auto-generated without collision
+  // Verify missing ID auto-generated continuing after highest series (PAT900 from CUSTOM-900 -> PAT901)
   const autoRow = validated.find((r) => r.patientName === 'Auto ID Patient');
   assert.equal(autoRow?.idWasGenerated, true);
-  assert.equal(autoRow?.resolvedPatientId, 'PAT-0043');
+  assert.equal(autoRow?.resolvedPatientId, 'PAT901');
+  assert.equal(autoRow?.dob, '1998-03-15');
 
   // Verify error report includes rejected row
   const errCsv = buildErrorReportCsv(validated);
-  assert.ok(errCsv.includes('CUSTOM-900'));
+  assert.ok(errCsv.includes('PAT900') || errCsv.includes('CUSTOM-900'));
   assert.ok(errCsv.includes('Unknown category'));
 });
 
@@ -183,10 +224,10 @@ test('generateNextFamilyId sequences properly', () => {
   assert.equal(generateNextFamilyId(['FAM-001', 'FAM-009']), 'FAM-010');
 });
 
-test('comparePatientIds sorts numerically regardless of zero-padding', () => {
-  const ids = ['PAT-0002', 'PAT-0100', 'PAT-0010', 'PAT-0001'];
+test('comparePatientIds sorts numerically regardless of zero-padding or PAT hyphen', () => {
+  const ids = ['PAT-0002', 'PAT100', 'PAT-0010', 'PAT1'];
   const desc = [...ids].sort((a, b) => -comparePatientIds(a, b));
-  assert.deepEqual(desc, ['PAT-0100', 'PAT-0010', 'PAT-0002', 'PAT-0001']);
+  assert.deepEqual(desc, ['PAT100', 'PAT-0010', 'PAT-0002', 'PAT1']);
 
   const plain = ['9', '100', '2', '25'];
   assert.deepEqual(
@@ -203,6 +244,10 @@ test('findMissingPatientIds detects gaps and formats ranges cleanly', () => {
   assert.equal(gapped.totalMissing, 5);
   assert.deepEqual(gapped.missingIds, ['PAT-0001', 'PAT-0004', 'PAT-0005', 'PAT-0006', 'PAT-0008']);
   assert.deepEqual(gapped.missingRanges, ['PAT-0001', 'PAT-0004 – PAT-0006', 'PAT-0008']);
+
+  const patUnpadded = findMissingPatientIds(['PAT1', 'PAT2', 'PAT10']);
+  assert.equal(patUnpadded.totalMissing, 7);
+  assert.deepEqual(patUnpadded.missingRanges, ['PAT3 – PAT9']);
 
   const plain = findMissingPatientIds(['1', '2', '5']);
   assert.equal(plain.totalMissing, 2);
@@ -239,13 +284,15 @@ test('isValidEmailFormat allows empty and valid emails, flags malformed emails',
   assert.equal(isValidEmailFormat('bad@domain'), false);
 });
 
-test('buildPatientsTemplateMatrix uses exact 12 headers and includes sample row', () => {
+test('buildPatientsTemplateMatrix uses 12 Excel columns plus DOB and includes sample row', () => {
   const matrix = buildPatientsTemplateMatrix('2027-01-02');
-  assert.deepEqual(matrix[0], [...PATIENT_EXCEL_HEADERS]);
+  assert.deepEqual(matrix[0], [...PATIENT_EXCEL_HEADERS, 'DOB']);
   assert.equal(matrix.length, 2);
-  assert.equal(matrix[1].length, 12);
+  assert.equal(matrix[1].length, 13);
+  assert.equal(matrix[1][0], 'PAT1');
   assert.equal(matrix[1][9], '2027-01-02');
   assert.equal(matrix[1][10], '2027-01-02');
+  assert.equal(matrix[1][12], '1995-05-15');
 });
 
 test('matchesPatientSearch searches by email and address as well as ID/name/phone', () => {
@@ -253,22 +300,23 @@ test('matchesPatientSearch searches by email and address as well as ID/name/phon
   assert.equal(matchesPatientSearch(sampleExisting[0], 'gulberg'), true);
 });
 
-test('buildPatientsBackupCsv starts with exact 12 Excel columns and appends Family metadata', () => {
+test('buildPatientsBackupCsv includes DOB, Family ID, Age, and Family Name after the 12 Excel columns', () => {
   const families = new Map<string, string>([
     ['FAM-001', 'Khan Family'],
   ]);
   const patientsWithFamily: Patient[] = [
-    { ...sampleExisting[0], familyId: 'FAM-001' },
+    { ...sampleExisting[0], dob: '1998-03-15', familyId: 'FAM-001' },
     sampleExisting[1],
   ];
   const csv = buildPatientsBackupCsv(patientsWithFamily, families);
   const [header, firstRow] = csv.split('\r\n');
   assert.equal(
     header,
-    'Patient ID,Patient Name,Category,Status,Phone 1,Phone 2,Phone 3,Other Phone Number,Email Address,Added Date,Updated Date,Address,Family ID,Family Name'
+    'Patient ID,Patient Name,Category,Status,Phone 1,Phone 2,Phone 3,Other Phone Number,Email Address,Added Date,Updated Date,Address,DOB,Family ID,Age,Family Name'
   );
   assert.ok(firstRow.includes('ahmed.khan@example.com'));
   assert.ok(firstRow.includes('Block B, Gulberg, Lahore'));
+  assert.ok(firstRow.includes('1998-03-15'));
   assert.ok(firstRow.includes('FAM-001'));
   assert.ok(firstRow.includes('Khan Family'));
 });

@@ -53,6 +53,7 @@ export const HEADERS = {
     'Added Date',
     'Updated Date',
     'Address',
+    'DOB',
     'Family ID',
   ],
   APPOINTMENTS: [
@@ -401,14 +402,16 @@ export async function ensureClinicSchema(
         await migrateLegacyPatientsTab(accessToken, spreadsheetId, patientsSheetId, 'legacy_phone_d');
       } else if (isPatientsWithOldIdHeader(headerRow)) {
         await migrateLegacyPatientsTab(accessToken, spreadsheetId, patientsSheetId, 'old_id_col_m');
+      } else if (isPatientsWithFamilyAtColMHeader(headerRow)) {
+        await migrateLegacyPatientsTab(accessToken, spreadsheetId, patientsSheetId, 'family_col_m');
       } else {
-        // Ensure headers A1:M1 match latest schema (fills missing trailing columns like Family ID)
+        // Ensure headers A1:N1 match latest schema (fills missing trailing columns like DOB & Family ID)
         const needsHeaderSync = HEADERS.PATIENTS.some(
           (expected, i) => (headerRow[i] || '').trim().toLowerCase() !== expected.toLowerCase()
         );
         if (needsHeaderSync) {
           headerData.push({
-            range: `'${SHEET_TABS.PATIENTS}'!A1:M1`,
+            range: `'${SHEET_TABS.PATIENTS}'!A1:N1`,
             values: [[...HEADERS.PATIENTS]],
           });
         }
@@ -624,11 +627,18 @@ export function isPatientsWithOldIdHeader(headerRow: string[] | undefined): bool
   return colM.includes('old id') || colM === 'file number' || colM === 'file no';
 }
 
+export function isPatientsWithFamilyAtColMHeader(headerRow: string[] | undefined): boolean {
+  if (!headerRow || headerRow.length < 13) return false;
+  const colM = (headerRow[12] || '').trim().toLowerCase();
+  const colN = (headerRow[13] || '').trim().toLowerCase();
+  return colM === 'family id' && colN !== 'family id';
+}
+
 export async function migrateLegacyPatientsTab(
   accessToken: string,
   spreadsheetId: string,
   patientsSheetId?: number,
-  mode: 'legacy_phone_d' | 'old_id_col_m' = 'legacy_phone_d'
+  mode: 'legacy_phone_d' | 'old_id_col_m' | 'family_col_m' = 'legacy_phone_d'
 ): Promise<Patient[]> {
   const allLegacyRows = await readSheetValues(
     accessToken,
@@ -636,7 +646,12 @@ export async function migrateLegacyPatientsTab(
     `'${SHEET_TABS.PATIENTS}'!A2:N`
   );
   const nonBlankRows = allLegacyRows.filter((r) => r.some((cell) => String(cell ?? '').trim() !== ''));
-  const parser = mode === 'old_id_col_m' ? rowToPatientWithOldId : rowToPatientLegacy;
+  const parser =
+    mode === 'old_id_col_m'
+      ? rowToPatientWithOldId
+      : mode === 'family_col_m'
+        ? rowToPatientWithFamilyColM
+        : rowToPatientLegacy;
   const migratedPatients = allLegacyRows
     .map((r) => parser(r))
     .filter((p): p is Patient => p !== null);
@@ -660,7 +675,7 @@ export async function migrateLegacyPatientsTab(
   await googleFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`'${SHEET_TABS.PATIENTS}'!A1:M1`)}?valueInputOption=RAW`,
+    )}/values/${encodeURIComponent(`'${SHEET_TABS.PATIENTS}'!A1:N1`)}?valueInputOption=RAW`,
     accessToken,
     {
       method: 'PUT',
@@ -677,7 +692,7 @@ export async function migrateLegacyPatientsTab(
     await googleFetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
         spreadsheetId
-      )}/values/${encodeURIComponent(`'${SHEET_TABS.PATIENTS}'!A${startRow}:M${endRow}`)}?valueInputOption=RAW`,
+      )}/values/${encodeURIComponent(`'${SHEET_TABS.PATIENTS}'!A${startRow}:N${endRow}`)}?valueInputOption=RAW`,
       accessToken,
       {
         method: 'PUT',
@@ -743,6 +758,30 @@ export function rowToPatientLegacy(row: string[]): Patient | null {
   };
 }
 
+export function rowToPatientWithFamilyColM(row: string[]): Patient | null {
+  const patientId = (row[0] || '').trim();
+  if (!patientId) return null;
+  const category = parseStoredCategory(row[2] || '');
+  const statRaw = (row[3] || '').trim();
+  const status: PatientStatus = statRaw === 'Inactive' ? 'Inactive' : 'Active';
+  return {
+    patientId,
+    patientName: (row[1] || '').trim(),
+    category,
+    status,
+    phone1: String(row[4] ?? '').replace(/^'/, '').trim(),
+    phone2: String(row[5] ?? '').replace(/^'/, '').trim(),
+    phone3: String(row[6] ?? '').replace(/^'/, '').trim(),
+    additionalPhones: String(row[7] ?? '').replace(/^'/, '').trim(),
+    emailAddress: (row[8] || '').trim(),
+    addedDate: (row[9] || '').trim(),
+    updatedDate: (row[10] || '').trim(),
+    address: (row[11] || '').trim(),
+    dob: '',
+    familyId: (row[12] || '').trim() || undefined,
+  };
+}
+
 export function rowToPatientWithOldId(row: string[]): Patient | null {
   const patientId = (row[0] || '').trim();
   if (!patientId) return null;
@@ -762,6 +801,7 @@ export function rowToPatientWithOldId(row: string[]): Patient | null {
     addedDate: (row[9] || '').trim(),
     updatedDate: (row[10] || '').trim(),
     address: (row[11] || '').trim(),
+    dob: '',
     familyId: (row[13] || '').trim() || undefined,
   };
 }
@@ -785,7 +825,8 @@ export function rowToPatient(row: string[]): Patient | null {
     addedDate: (row[9] || '').trim(),
     updatedDate: (row[10] || '').trim(),
     address: (row[11] || '').trim(),
-    familyId: (row[12] || '').trim() || undefined,
+    dob: (row[12] || '').trim(),
+    familyId: (row[13] || '').trim() || undefined,
   };
 }
 
@@ -803,6 +844,7 @@ export function patientToRow(p: Patient): string[] {
     p.addedDate,
     p.updatedDate,
     p.address || '',
+    p.dob || '',
     p.familyId || '',
   ];
 }
@@ -1107,11 +1149,21 @@ export async function readAllClinicData(accessToken: string, spreadsheetId: stri
   const patientDataRows = rawPatientRows.slice(1);
   const useLegacyPatients = isLegacyPatientsHeader(patientHeader);
   const useOldIdPatients = !useLegacyPatients && isPatientsWithOldIdHeader(patientHeader);
+  const useFamilyColMPatients =
+    !useLegacyPatients && !useOldIdPatients && isPatientsWithFamilyAtColMHeader(patientHeader);
   let patients = patientDataRows
-    .map(useLegacyPatients ? rowToPatientLegacy : useOldIdPatients ? rowToPatientWithOldId : rowToPatient)
+    .map(
+      useLegacyPatients
+        ? rowToPatientLegacy
+        : useOldIdPatients
+          ? rowToPatientWithOldId
+          : useFamilyColMPatients
+            ? rowToPatientWithFamilyColM
+            : rowToPatient
+    )
     .filter((x): x is Patient => x !== null);
-  if (useLegacyPatients || useOldIdPatients) {
-    // Keep headers and rows aligned to the latest 13-column schema before any future writes
+  if (useLegacyPatients || useOldIdPatients || useFamilyColMPatients) {
+    // Keep headers and rows aligned to the latest 14-column schema (DOB col M, Family ID col N)
     try {
       const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
       const patientsSheetId = meta.sheets.find(
@@ -1121,7 +1173,11 @@ export async function readAllClinicData(accessToken: string, spreadsheetId: stri
         accessToken,
         spreadsheetId,
         patientsSheetId,
-        useOldIdPatients ? 'old_id_col_m' : 'legacy_phone_d'
+        useOldIdPatients
+          ? 'old_id_col_m'
+          : useFamilyColMPatients
+            ? 'family_col_m'
+            : 'legacy_phone_d'
       );
     } catch {
       // If user has read-only access or migration is deferred, return safely parsed rows

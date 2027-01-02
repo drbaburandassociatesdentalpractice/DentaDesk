@@ -22,6 +22,7 @@ export interface Patient {
   phone3: string;
   additionalPhones: string; // Stored under "Other Phone Number" sheet column
   emailAddress?: string;
+  dob?: string; // YYYY-MM-DD (optional date of birth)
   address?: string;
   status: PatientStatus;
   addedDate: string;
@@ -187,7 +188,8 @@ export type ImportFieldKey =
   | 'emailAddress'
   | 'addedDate'
   | 'updatedDate'
-  | 'address';
+  | 'address'
+  | 'dob';
 
 export type ImportColumnMapping = Record<ImportFieldKey, string>;
 
@@ -201,6 +203,7 @@ export interface ValidatedImportRow {
   originalPatientId: string;
   resolvedPatientId: string;
   idWasGenerated: boolean;
+  idWasPrefixed: boolean;
   patientName: string;
   rawCategory: string;
   category: PatientCategory | null;
@@ -209,6 +212,7 @@ export interface ValidatedImportRow {
   phone3: string;
   additionalPhones: string;
   emailAddress: string;
+  dob: string;
   address: string;
   addedDate: string;
   updatedDate: string;

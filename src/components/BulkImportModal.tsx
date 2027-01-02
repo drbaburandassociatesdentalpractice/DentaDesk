@@ -21,6 +21,7 @@ import {
   buildErrorReportCsv,
   buildPatientsTemplateMatrix,
   findMissingPatientIds,
+  formatAgeFromDob,
   getUnmappedCategories,
   parseCsvText,
   summarizeImport,
@@ -50,6 +51,7 @@ const MAPPING_FIELDS: Array<{ key: ImportFieldKey; label: string; required?: boo
   { key: 'addedDate', label: 'Added Date' },
   { key: 'updatedDate', label: 'Updated Date' },
   { key: 'address', label: 'Address' },
+  { key: 'dob', label: 'DOB (Date of Birth)' },
 ];
 
 export const BulkImportModal: React.FC<BulkImportModalProps> = ({
@@ -78,6 +80,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
     addedDate: '',
     updatedDate: '',
     address: '',
+    dob: '',
   });
   const [categoryOverrides, setCategoryOverrides] = useState<Record<string, PatientCategory>>({});
   const [duplicateResolution, setDuplicateResolution] = useState<DuplicateResolution>('skip');
@@ -303,6 +306,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
       { wch: 13 },
       { wch: 13 },
       { wch: 30 },
+      { wch: 13 },
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'PATIENTS');
@@ -321,6 +325,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
         phone3: r.phone3,
         additionalPhones: r.additionalPhones,
         emailAddress: r.emailAddress,
+        dob: r.dob || undefined,
         address: r.address,
         addedDate: r.addedDate || undefined,
         updatedDate: r.updatedDate || undefined,
@@ -715,6 +720,7 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                         <th className="px-3 py-2.5">Category</th>
                         <th className="px-3 py-2.5">Status</th>
                         <th className="px-3 py-2.5">Phones</th>
+                        <th className="px-3 py-2.5">DOB / Age</th>
                         <th className="px-3 py-2.5">Email</th>
                         <th className="px-3 py-2.5">Address</th>
                       </tr>
@@ -726,6 +732,11 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                           <td className="px-3 py-2 font-mono text-xs tabular-nums text-slate-800 whitespace-nowrap">
                             {r.resolvedPatientId}
                             {r.idWasGenerated && <span className="ml-1 text-amber-600">(new)</span>}
+                            {r.idWasPrefixed && !r.idWasGenerated && (
+                              <span className="ml-1 text-[#173782]" title={`From "${r.originalPatientId}"`}>
+                                (PAT)
+                              </span>
+                            )}
                           </td>
                           <td className="px-3 py-2 font-medium text-slate-900 whitespace-nowrap">{r.patientName || '—'}</td>
                           <td className="px-3 py-2 whitespace-nowrap">
@@ -740,6 +751,18 @@ export const BulkImportModal: React.FC<BulkImportModalProps> = ({
                           <td className="px-3 py-2 text-xs text-slate-700 whitespace-nowrap">{r.status}</td>
                           <td className="px-3 py-2 font-mono text-xs tabular-nums text-slate-700 whitespace-nowrap">
                             {[r.phone1, r.phone2, r.phone3, r.additionalPhones].filter(Boolean).join(', ') || '—'}
+                          </td>
+                          <td className="px-3 py-2 text-xs tabular-nums text-slate-700 whitespace-nowrap">
+                            {r.dob ? (
+                              <>
+                                <span>{r.dob}</span>
+                                {formatAgeFromDob(r.dob) && (
+                                  <span className="ml-1 text-slate-500">({formatAgeFromDob(r.dob)})</span>
+                                )}
+                              </>
+                            ) : (
+                              '—'
+                            )}
                           </td>
                           <td className="px-3 py-2 text-xs text-slate-600 whitespace-nowrap">{r.emailAddress || '—'}</td>
                           <td className="px-3 py-2 text-xs text-slate-600 max-w-[180px] truncate">{r.address || '—'}</td>

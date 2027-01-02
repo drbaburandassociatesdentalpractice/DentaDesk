@@ -59,6 +59,8 @@ import {
   generateNextFamilyId,
   generateNextPatientId,
   generateNextTrashId,
+  normalizeDobText,
+  normalizeImportedPatientId,
   normalizePhoneText,
 } from '../src/utils/patientLogic';
 
@@ -379,6 +381,7 @@ export function createApiApp(): express.Express {
         phone3: normalizePhoneText(req.body?.phone3),
         additionalPhones: normalizePhoneText(req.body?.additionalPhones),
         emailAddress: String(req.body?.emailAddress || '').trim(),
+        dob: normalizeDobText(req.body?.dob),
         address: String(req.body?.address || '').trim(),
         status,
         addedDate: today,
@@ -436,6 +439,10 @@ export function createApiApp(): express.Express {
           req.body?.emailAddress !== undefined
             ? String(req.body.emailAddress || '').trim()
             : existing.emailAddress || '',
+        dob:
+          req.body?.dob !== undefined
+            ? normalizeDobText(req.body.dob)
+            : existing.dob || '',
         address:
           req.body?.address !== undefined
             ? String(req.body.address || '').trim()
@@ -450,7 +457,7 @@ export function createApiApp(): express.Express {
         req.accessToken!,
         spreadsheetId,
         SHEET_TABS.PATIENTS,
-        'M',
+        'N',
         updatedList.map(patientToRow)
       );
       res.json({ patient: updated });
@@ -512,7 +519,7 @@ export function createApiApp(): express.Express {
         req.accessToken!,
         spreadsheetId,
         SHEET_TABS.PATIENTS,
-        'M',
+        'N',
         remainingPatients.map(patientToRow)
       );
 
@@ -720,6 +727,7 @@ export function createApiApp(): express.Express {
         phone3: string;
         additionalPhones: string;
         emailAddress?: string;
+        dob?: string;
         address?: string;
         addedDate?: string;
         updatedDate?: string;
@@ -745,7 +753,7 @@ export function createApiApp(): express.Express {
       const toAppend: Patient[] = [];
 
       for (const rec of incoming) {
-        const id = String(rec.patientId || '').trim();
+        const id = normalizeImportedPatientId(String(rec.patientId || '').trim());
         const name = String(rec.patientName || '').trim();
         if (!id || !name) {
           skippedCount += 1;
@@ -771,6 +779,10 @@ export function createApiApp(): express.Express {
                 rec.emailAddress !== undefined
                   ? String(rec.emailAddress || '').trim()
                   : prev.emailAddress || '',
+              dob:
+                rec.dob !== undefined
+                  ? normalizeDobText(rec.dob)
+                  : prev.dob || '',
               address:
                 rec.address !== undefined
                   ? String(rec.address || '').trim()
@@ -792,6 +804,7 @@ export function createApiApp(): express.Express {
             phone3: normalizePhoneText(rec.phone3),
             additionalPhones: normalizePhoneText(rec.additionalPhones),
             emailAddress: String(rec.emailAddress || '').trim(),
+            dob: normalizeDobText(rec.dob),
             address: String(rec.address || '').trim(),
             status,
             addedDate: String(rec.addedDate || '').trim() || today,
@@ -810,7 +823,7 @@ export function createApiApp(): express.Express {
           req.accessToken!,
           spreadsheetId,
           SHEET_TABS.PATIENTS,
-          'M',
+          'N',
           working.map(patientToRow)
         );
       } else if (toAppend.length > 0) {
@@ -1852,7 +1865,7 @@ export function createApiApp(): express.Express {
           req.accessToken!,
           spreadsheetId,
           SHEET_TABS.PATIENTS,
-          'M',
+          'N',
           updatedPatients.map(patientToRow)
         );
       }
@@ -1957,7 +1970,7 @@ export function createApiApp(): express.Express {
           req.accessToken!,
           spreadsheetId,
           SHEET_TABS.PATIENTS,
-          'M',
+          'N',
           updatedPatients.map(patientToRow)
         );
       }
@@ -1998,7 +2011,7 @@ export function createApiApp(): express.Express {
         req.accessToken!,
         spreadsheetId,
         SHEET_TABS.PATIENTS,
-        'M',
+        'N',
         list.map(patientToRow)
       );
       res.json({ patient: updated });
@@ -2033,7 +2046,7 @@ export function createApiApp(): express.Express {
         req.accessToken!,
         spreadsheetId,
         SHEET_TABS.PATIENTS,
-        'M',
+        'N',
         list.map(patientToRow)
       );
       res.json({ patient: updated });
@@ -2229,7 +2242,7 @@ export function createApiApp(): express.Express {
             req.accessToken!,
             spreadsheetId,
             SHEET_TABS.PATIENTS,
-            'M',
+            'N',
             nextPatients.map(patientToRow)
           );
         }
@@ -2341,6 +2354,7 @@ export function createApiApp(): express.Express {
             phone3: normalizePhoneText(r?.phone3),
             additionalPhones: normalizePhoneText(r?.additionalPhones),
             emailAddress: String(r?.emailAddress || '').trim(),
+            dob: normalizeDobText(r?.dob),
             address: String(r?.address || '').trim(),
             status: validatePatientStatus(r?.status || 'Active'),
             addedDate: String(r?.addedDate || '').trim() || getLocalDateString(new Date(), data.settings.timeZone),
@@ -2351,7 +2365,7 @@ export function createApiApp(): express.Express {
           req.accessToken!,
           spreadsheetId,
           SHEET_TABS.PATIENTS,
-          'M',
+          'N',
           clean.map(patientToRow)
         );
         res.json({ tabName, count: clean.length, patients: clean });

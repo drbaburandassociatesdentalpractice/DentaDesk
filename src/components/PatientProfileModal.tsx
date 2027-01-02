@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Edit2,
+  Cake,
   Lock,
   Mail,
   MapPin,
@@ -28,7 +29,7 @@ import {
   sortAppointmentsChronologically,
 } from '../utils/appointmentLogic';
 import { getCategoryColor, getDoctorColor } from '../utils/colorUtils';
-import { getAllPatientPhones } from '../utils/patientLogic';
+import { formatAgeFromDob, getAllPatientPhones } from '../utils/patientLogic';
 import {
   AppointmentStatusLabel,
   CategoryLabel,
@@ -246,8 +247,19 @@ export const PatientProfileModal: React.FC<PatientProfileModalProps> = ({
                 ))
               )}
             </div>
-            {(patient.emailAddress || patient.address) && (
+            {(patient.dob || patient.emailAddress || patient.address) && (
               <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                {patient.dob && (
+                  <span className="inline-flex items-center gap-1.5 tabular-nums">
+                    <Cake className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                    DOB: {patient.dob}
+                    {formatAgeFromDob(patient.dob) && (
+                      <span className="font-semibold text-slate-800">
+                        ({formatAgeFromDob(patient.dob)})
+                      </span>
+                    )}
+                  </span>
+                )}
                 {patient.emailAddress && (
                   <span className="inline-flex items-center gap-1.5">
                     <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />

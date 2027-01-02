@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {
   HEADERS,
   isLegacyPatientsHeader,
+  isPatientsWithFamilyAtColMHeader,
   isPatientsWithOldIdHeader,
   patientToRow,
   rowToPatient,
   rowToPatientLegacy,
+  rowToPatientWithFamilyColM,
   rowToPatientWithOldId,
 } from './googleWorkspace';
 
@@ -31,7 +33,7 @@ test('isLegacyPatientsHeader distinguishes old and new PATIENTS header layouts',
   assert.equal(isLegacyPatientsHeader([]), false);
 });
 
-test('rowToPatientLegacy -> patientToRow -> rowToPatient migrates losslessly to 13 columns', () => {
+test('rowToPatientLegacy -> patientToRow -> rowToPatient migrates losslessly to 14 columns', () => {
   const legacyRow = [
     'PAT-0101',
     'Zainab Tariq',
@@ -49,7 +51,7 @@ test('rowToPatientLegacy -> patientToRow -> rowToPatient migrates losslessly to 
   const parsed = rowToPatientLegacy(legacyRow);
   assert.ok(parsed);
   const migratedRow = patientToRow(parsed);
-  assert.equal(migratedRow.length, 13);
+  assert.equal(migratedRow.length, 14);
   assert.deepEqual(migratedRow, [
     'PAT-0101',
     'Zainab Tariq',
@@ -63,10 +65,11 @@ test('rowToPatientLegacy -> patientToRow -> rowToPatient migrates losslessly to 
     '2026-03-01',
     '2026-04-15',
     '',
+    '',
     'FAM-007',
   ]);
   const roundTripped = rowToPatient(migratedRow);
-  assert.deepEqual(roundTripped, parsed);
+  assert.deepEqual(roundTripped, { ...parsed, dob: '' });
 });
 
 test('isPatientsWithOldIdHeader + rowToPatientWithOldId drops Old ID and keeps Family ID & Aligner category', () => {
@@ -99,7 +102,47 @@ test('isPatientsWithOldIdHeader + rowToPatientWithOldId drops Old ID and keeps F
   assert.equal(parsed.category, 'Aligner');
   assert.equal(parsed.familyId, 'FAM-012');
   const migrated = patientToRow(parsed);
-  assert.equal(migrated.length, 13);
-  assert.equal(migrated[12], 'FAM-012');
+  assert.equal(migrated.length, 14);
+  assert.equal(migrated[12], '');
+  assert.equal(migrated[13], 'FAM-012');
   assert.deepEqual(rowToPatient(migrated), parsed);
+});
+
+test('isPatientsWithFamilyAtColMHeader + rowToPatientWithFamilyColM shifts Family ID to col N and inserts empty DOB at col M', () => {
+  const prev13Header = [
+    ...HEADERS.PATIENTS.slice(0, 12),
+    'Family ID',
+  ];
+  assert.equal(isPatientsWithFamilyAtColMHeader(prev13Header), true);
+  assert.equal(isPatientsWithFamilyAtColMHeader([...HEADERS.PATIENTS]), false);
+
+  const row13 = [
+    'PAT150',
+    'Amina Saeed',
+    'Aligner',
+    'Active',
+    "'03005554443",
+    '',
+    '',
+    '',
+    'amina@example.com',
+    '2026-06-01',
+    '2026-06-02',
+    'Model Town',
+    'FAM-021',
+  ];
+  const parsed = rowToPatientWithFamilyColM(row13);
+  assert.ok(parsed);
+  assert.equal(parsed.dob, '');
+  assert.equal(parsed.familyId, 'FAM-021');
+  const migrated = patientToRow(parsed);
+  assert.equal(migrated.length, 14);
+  assert.equal(migrated[12], '');
+  assert.equal(migrated[13], 'FAM-021');
+
+  // Verify DOB persists in round trip
+  const withDob = { ...parsed, dob: '1997-08-22' };
+  const rowWithDob = patientToRow(withDob);
+  assert.equal(rowWithDob[12], '1997-08-22');
+  assert.deepEqual(rowToPatient(rowWithDob), withDob);
 });
